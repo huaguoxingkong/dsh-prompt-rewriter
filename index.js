@@ -1353,10 +1353,14 @@ async function handle(scope, config, request, lifetime, windowCache) {
 	return Response.json(await enhance(scope, config, payload, request.signal, lifetime, windowCache));
 }
 
-/** Run the same model, rules and history pipeline for Web and DSH Go. */
-async function enhance(scope, config, payload, requestSignal, lifetime, windowCache) {
+/** Run the same model, rules and history pipeline for Web, slash command and DSH Go. */
+async function enhance(scope, config, payload, requestSignal, lifetime, windowCache, options = {}) {
 	const effective = liveConfig(scope, config);
-	const signal = AbortSignal.any([requestSignal, lifetime, AbortSignal.timeout(effective.timeoutMs)]);
+	const effectiveTimeoutMs = Number.isInteger(options?.maxTimeoutMs) && options.maxTimeoutMs > 0
+		? Math.min(effective.timeoutMs, options.maxTimeoutMs)
+		: effective.timeoutMs;
+	const effectiveWithTimeout = effectiveTimeoutMs === effective.timeoutMs ? effective : { ...effective, timeoutMs: effectiveTimeoutMs };
+	const signal = AbortSignal.any([requestSignal, lifetime, AbortSignal.timeout(effectiveTimeoutMs)]);
 	const draft = payload?.draft;
 	if (typeof draft !== 'string' || draft.trim().length === 0) return failure('DRAFT_EMPTY', '先输入需要增强的内容。');
 	if (draft.length > effective.maxDraftChars) return failure('DRAFT_TOO_LONG', `草稿超过 ${effective.maxDraftChars} 字符，请精简后重试。`);
@@ -1434,6 +1438,71 @@ async function enhance(scope, config, payload, requestSignal, lifetime, windowCa
 			}
 		}
 
+		const commandAttachments = Array.isArray(payload?.commandAttachments) ? payload.commandAttachments : [];
+		if (commandAttachments.length > 0) {
+			const cmdImages = commandAttachments.filter((item) => item?.type === 'image' && item?.attachment !== undefined);
+			const cmdFiles = commandAttachments.filter((item) => item?.type === 'file' && item?.attachment !== undefined);
+			if (effective.referenceImages && cmdImages.length > 0) {
+				const remainingSlots = Math.max(0, maxImageCount - images.length);
+				imagesSkipped += Math.max(0, cmdImages.length - remainingSlots);
+				const store = scope.get('attachments');
+				for (const block of cmdImages.slice(0, remainingSlots)) {
+					if (store === undefined || typeof store.readImageRequest !== 'function') {
+						imagesSkipped += 1;
+						continue;
+					}
+					try {
+						const request = await store.readImageRequest(
+							block.attachment,
+							{ width: 1024, height: 1024, maxBytes: 1024 * 1024 },
+							signal,
+						);
+						images.push({
+							type: 'image',
+							attachment: block.attachment,
+							data: request.data,
+							mediaType: request.mediaType,
+							bytes: request.bytes,
+							width: request.width,
+							height: request.height,
+							depth: request.depth,
+							space: request.space,
+							hasAlpha: request.hasAlpha,
+							variantId: request.variantId,
+						});
+					} catch {
+						imagesSkipped += 1;
+					}
+				}
+			}
+			if (effective.referenceFiles && cmdFiles.length > 0) {
+				const remainingSlots = Math.max(0, ATTACHMENT_FILE_POLICY.maxFilesPerMessage - files.length);
+				filesSkipped += Math.max(0, cmdFiles.length - remainingSlots);
+				for (const block of cmdFiles.slice(0, remainingSlots)) {
+					const ref = block.attachment;
+					if (Number.isFinite(ref?.bytes) && ref.bytes > ATTACHMENT_FILE_POLICY.maxFileBytes) {
+						filesSkipped += 1;
+						continue;
+					}
+					files.push({
+						type: 'file',
+						attachment: ref,
+						name: safeAttachmentName(ref?.name) || 'attachment',
+						mediaType: ref?.mediaType,
+						bytes: ref?.bytes,
+					});
+				}
+			} else if (!effective.referenceFiles && cmdFiles.length > 0) {
+				const remainingSlots = Math.max(0, ATTACHMENT_FILE_POLICY.maxFileNames - fileNames.length);
+				filesSkipped += Math.max(0, cmdFiles.length - remainingSlots);
+				for (const block of cmdFiles.slice(0, remainingSlots)) {
+					const name = safeAttachmentName(block.attachment?.name);
+					if (name) fileNames.push(name);
+					else filesSkipped += 1;
+				}
+			}
+		}
+
 		const raw = await generate(scope, effective, route, draft, history, images, signal, windowCache, sessionId, '', files, fileNames);
 		// Which rule set actually produced the answer. A legacy retry below really did
 		// run the legacy playbook, so the response must say so instead of claiming the
@@ -1484,7 +1553,7 @@ async function enhance(scope, config, payload, requestSignal, lifetime, windowCa
 			filesSkipped,
 		};
 	} catch (error) {
-		return toFailure(error, signal, effective);
+		return toFailure(error, signal, effectiveWithTimeout);
 	}
 }
 
@@ -1565,6 +1634,63 @@ function nativeRewrite(scope, config, draft, sessionId, locale, lifetime, window
 			return nativeRewriteEffects(outcome, draft, zh);
 		},
 	};
+}
+
+const SLASH_COMMAND_NAME = 'rewrite';
+const SLASH_COMMAND_FALLBACK = 'prompt-rewrite';
+const SLASH_COMMAND_DEFINITION_ID = 'dsh-prompt-rewriter/rewrite';
+// Stay safely under ds-harness-remote's 60s commands/execute RPC timeout.
+const SLASH_COMMAND_TIMEOUT_MS = 55_000;
+
+async function commandRewrite(scope, config, commandName, invocation, lifetime, windowCache) {
+	const rawInput = typeof invocation?.rawInput === 'string' ? invocation.rawInput : '';
+	const draft = rawInput.trim();
+	if (draft.length === 0) {
+		return {
+			kind: 'error',
+			text: `请在 /${commandName} 后输入需要增强的提示词草稿，例如：/${commandName} 把登录模块的测试补齐`,
+		};
+	}
+	const sessionId = invocation?.agent?.session?.id ?? invocation?.agent?.id;
+	const requestSignal = invocation?.signal instanceof AbortSignal ? invocation.signal : new AbortController().signal;
+	const commandAttachments = Array.isArray(invocation?.attachments) ? invocation.attachments : [];
+	const outcome = await enhance(
+		scope,
+		config,
+		{ draft, sessionId, commandAttachments },
+		requestSignal,
+		lifetime,
+		windowCache,
+		{ maxTimeoutMs: SLASH_COMMAND_TIMEOUT_MS },
+	);
+	if (!outcome.ok) return { kind: 'error', text: outcome.message };
+	return { kind: 'success', text: outcome.text };
+}
+
+function isDuplicateCommandError(error, commandName) {
+	const detail = typeof error?.message === 'string' ? error.message : String(error ?? '');
+	return detail.includes(`command "${commandName}" is already registered`);
+}
+
+function registerRewriteCommand(scope, config, lifetime, windowCache) {
+	const commands = scope.commands;
+	if (typeof commands?.register !== 'function') return undefined;
+	const buildDefinition = (commandName) => ({
+		definitionId: SLASH_COMMAND_DEFINITION_ID,
+		name: commandName,
+		description: '用当前规则与模型增强提示词草稿（不自动发送）',
+		input: { hint: '<草稿>', attachments: true },
+		handler: (invocation) => commandRewrite(scope, config, commandName, invocation, lifetime, windowCache),
+	});
+	for (const candidate of [SLASH_COMMAND_NAME, SLASH_COMMAND_FALLBACK]) {
+		try {
+			return commands.register(buildDefinition(candidate));
+		} catch (error) {
+			if (!isDuplicateCommandError(error, candidate)) throw error;
+			scope.logger?.warn?.(`[dsh-prompt-rewriter] /${candidate} is already registered; skipping`);
+		}
+	}
+	return undefined;
 }
 
 export const name = 'dsh-prompt-rewriter';
@@ -2029,6 +2155,12 @@ export function apply(ctx, rawConfig) {
 			() => scope.dshGo.on('rewrite-draft', ({ draft, sessionId }, { locale }) =>
 				nativeRewrite(scope, config, draft, sessionId, locale, lifetime.signal, windowCache)),
 			'dsh-prompt-rewriter: DSH Go composer action',
+		);
+	});
+	ctx.inject(['llm', 'commands'], (scope) => {
+		scope.effect(
+			() => registerRewriteCommand(scope, config, lifetime.signal, windowCache),
+			'dsh-prompt-rewriter: slash command',
 		);
 	});
 }
