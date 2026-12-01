@@ -12,12 +12,14 @@
 ### 新增
 
 - DSH Go 输入框上方新增「增强提示词」原生入口：沿用现有增强设置，结果复制到剪贴板，不改动草稿，也不自动发送。
+- 新增斜杠命令 /rewrite（若与已有命令重名则自动回退为 /prompt-rewrite）：在桌面端、Web 端以及 DS Harness Remote / DSH Go 远程连接下均可直接增强提示词草稿，沿用现有设置且不自动发送消息。
 
 **English**
 
 ### Added
 
 - DSH Go gained a native Rewrite action above the composer: it uses the existing enhancement settings and copies the result, leaving the draft untouched and never sending it.
+- Added the /rewrite slash command (falling back to /prompt-rewrite if occupied): rewrites a prompt draft across Desktop, Web, and DS Harness Remote / DSH Go connections using existing settings without sending a message.
 
 ## [1.10.2] - 2026-11-28
 

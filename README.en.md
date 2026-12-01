@@ -70,7 +70,7 @@ dsh plugin --profile web add "$PWD"
 
 Keep the installation directory in place. Restart the in-app engine after updating code that is already loaded. Open a chat, type a draft, and tap **Rewrite** above the composer. Allow draft access when prompted. The result is copied to the clipboard: select and replace the original draft by pasting, then send it yourself if you wish. You can keep typing while the rewrite runs; it never edits or sends your draft.
 
-The native action uses the same model, rules and conversation-context preferences as the Web action. It receives only the draft text, not unsent composer attachments. DSH Go supports inserting and copying, but does not expose a replace-draft effect, so the native action uses the clipboard. Results over its 8,000-character Unicode limit are reported, not truncated. The action requires a bridge with deferred effects (0.3.0+) and does not appear on hosts or relays that lack the bridge routes. In-place rewriting and undo on Desktop and Web are unchanged. See [DSH Go host compatibility](https://github.com/ccch1mneyyy/dsh-Go/blob/main/docs/plugins/en/hosts.md).
+The native action uses the same model, rules and conversation-context preferences as the Web action. It receives only the draft text, not unsent composer attachments. DSH Go supports inserting and copying, but does not expose a replace-draft effect, so the native action uses the clipboard. Results over its 8,000-character Unicode limit are reported, not truncated. The action requires a bridge with deferred effects (0.3.0+) and does not appear on hosts or relays that lack the bridge routes; on those connections you can use the `/rewrite <draft>` slash command instead (falling back to `/prompt-rewrite` if occupied). In-place rewriting and undo on Desktop and Web are unchanged. See [DSH Go host compatibility](https://github.com/ccch1mneyyy/dsh-Go/blob/main/docs/plugins/en/hosts.md).
 
 ## Who it is for
 
@@ -116,6 +116,7 @@ The rule set can be switched (Legacy / Intent-first / WorkBuddy) without changin
 - **For faster results**: an enhancement is a real model call; a faster model is often the difference between a few seconds and ten-plus seconds. To pin a model to enhancement only, open `Settings → Prompt Enhance` and turn on “Which model rewrites”.
 - **You can switch away while it runs**: the task keeps running in the background and writes the result back when you return; two sessions can each run one independently.
 - **With attachments or links in the composer**: attachments and links count as “what you already said”; the rewrite only touches the sentence next to them, and the references and link chips stay intact.
+- **Slash command**: run `/rewrite <draft>` (or `/prompt-rewrite` if another plugin owns `/rewrite`) on Desktop, Web, or DS Harness Remote / DSH Go to rewrite a draft using your current model, rule set, context, and attachment settings without sending a message to the agent.
 
 ---
 
