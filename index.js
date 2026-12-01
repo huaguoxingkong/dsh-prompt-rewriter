@@ -399,9 +399,13 @@ function resolveConfig(raw) {
 	};
 }
 
-/** Answer one failure envelope; the browser half renders `message` verbatim. */
+/** A transport-independent failure; the browser half renders `message` verbatim. */
+function failure(code, message) {
+	return { ok: false, code, message };
+}
+
 function fail(code, message) {
-	return Response.json({ ok: false, code, message });
+	return Response.json(failure(code, message));
 }
 
 /** Map a provider failure code onto an actionable, localized message. */
@@ -1307,16 +1311,16 @@ async function generate(scope, config, route, draft, history, images, signal, wi
  * @param config - resolved limits (for the timeout wording).
  * @returns the JSON failure envelope.
  */
-function toFailureResponse(error, signal, config) {
+function toFailure(error, signal, config) {
 	if (signal.aborted) {
 		const timedOut = signal.reason?.name === 'TimeoutError';
-		return fail(
+		return failure(
 			timedOut ? 'TIMEOUT' : 'ABORTED',
 			timedOut ? `增强超过 ${Math.round(config.timeoutMs / 1000)} 秒已停止，草稿保持不变。` : '增强已停止，草稿保持不变。',
 		);
 	}
-	if (error instanceof EnhanceFailure) return fail(error.code, error.message);
-	return fail('INTERNAL', `增强失败：${error?.message ?? '未知错误'}。草稿保持不变。`);
+	if (error instanceof EnhanceFailure) return failure(error.code, error.message);
+	return failure('INTERNAL', `增强失败：${error?.message ?? '未知错误'}。草稿保持不变。`);
 }
 
 /**
@@ -1336,21 +1340,8 @@ function liveConfig(scope, config) {
 	return resolveConfig({ ...config, ...live });
 }
 
-/**
- * Handle one POST from the composer button.
- * @param scope - plugin context (with `llm` injected).
- * @param config - resolved limits.
- * @param request - the browser request.
- * @param lifetime - plugin-unload cancellation.
- * @param windowCache - per-route context-window memo.
- * @returns the JSON envelope.
- */
+/** Decode the existing Web endpoint, then run the shared rewrite pipeline. */
 async function handle(scope, config, request, lifetime, windowCache) {
-	// Preferences may have changed since activation, so every read below - the
-	// timeout, the draft limits, routing, history and the system prompt - must
-	// use the live row config instead of the activation snapshot.
-	const effective = liveConfig(scope, config);
-	const signal = AbortSignal.any([request.signal, lifetime, AbortSignal.timeout(effective.timeoutMs)]);
 	let payload;
 	try {
 		const contentType = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
@@ -1359,13 +1350,21 @@ async function handle(scope, config, request, lifetime, windowCache) {
 	} catch {
 		return fail('BAD_REQUEST', '增强请求不是有效的 JSON。');
 	}
+	return Response.json(await enhance(scope, config, payload, request.signal, lifetime, windowCache));
+}
+
+/** Run the same model, rules and history pipeline for Web and DSH Go. */
+async function enhance(scope, config, payload, requestSignal, lifetime, windowCache) {
+	const effective = liveConfig(scope, config);
+	const signal = AbortSignal.any([requestSignal, lifetime, AbortSignal.timeout(effective.timeoutMs)]);
 	const draft = payload?.draft;
-	if (typeof draft !== 'string' || draft.trim().length === 0) return fail('DRAFT_EMPTY', '先输入需要增强的内容。');
-	if (draft.length > effective.maxDraftChars) return fail('DRAFT_TOO_LONG', `草稿超过 ${effective.maxDraftChars} 字符，请精简后重试。`);
+	if (typeof draft !== 'string' || draft.trim().length === 0) return failure('DRAFT_EMPTY', '先输入需要增强的内容。');
+	if (draft.length > effective.maxDraftChars) return failure('DRAFT_TOO_LONG', `草稿超过 ${effective.maxDraftChars} 字符，请精简后重试。`);
 	const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length <= 200 ? payload.sessionId : undefined;
-	const route = resolveRoute(scope, sessionId, effective);
-	if (route === undefined) return fail('NO_MODEL', '当前没有可用的模型选择，请先在输入栏选择一个模型。');
 	try {
+		signal.throwIfAborted();
+		const route = resolveRoute(scope, sessionId, effective);
+		if (route === undefined) return failure('NO_MODEL', '当前没有可用的模型选择，请先在输入栏选择一个模型。');
 		// Read the log first (synchronous), then resolve the window through the
 		// per-route cache so a repeated enhancement does not pay another adapter
 		// round trip. Trimming genuinely needs the window, so there is nothing to
@@ -1464,7 +1463,7 @@ async function handle(scope, config, request, lifetime, windowCache) {
 			}
 		}
 		if (!outcome.text) throw new EnhanceFailure('EMPTY', '模型没有返回可用的提示词，草稿保持不变。');
-		return Response.json({
+		return {
 			ok: true,
 			kind: outcome.kind,
 			text: outcome.text,
@@ -1483,10 +1482,41 @@ async function handle(scope, config, request, lifetime, windowCache) {
 			imagesSkipped,
 			filesUsed: files.length,
 			filesSkipped,
-		});
+		};
 	} catch (error) {
-		return toFailureResponse(error, signal, config);
+		return toFailure(error, signal, effective);
 	}
+}
+
+// The native bridge has no replace-draft effect: insert appends at the cursor.
+// Copy the result instead so a slow rewrite cannot overwrite edits or attachments.
+const DSH_GO_DEFERRED_MS = 60_000;
+const DSH_GO_COPY_CHARS = 8000;
+
+function nativeRewriteEffects(outcome, draft, zh) {
+	// Match the bridge's text cleanup before checking the copy effect's limit.
+	const text = outcome.ok ? outcome.text.replace(/\r\n?/gu, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/gu, '').trim() : '';
+	if (text === '') return { toast: zh ? '增强失败，草稿保持不变' : 'Rewrite failed; draft kept' };
+	if (text === draft.trim()) return { toast: zh ? '草稿无需修改' : 'The draft is unchanged' };
+	if ([...text].length > DSH_GO_COPY_CHARS) {
+		return { toast: zh ? '结果超过复制上限，请缩短草稿后重试' : 'Result too long; try a shorter draft.' };
+	}
+	return { copy: text, toast: zh ? '已复制增强结果，选中原文后粘贴' : 'Copied. Select your draft and paste.' };
+}
+
+function nativeRewrite(scope, config, draft, sessionId, locale, lifetime, windowCache) {
+	const zh = /^zh(?:[-_]|$)/i.test(locale ?? '');
+	if (typeof draft !== 'string' || !draft.trim()) {
+		return { toast: zh ? '请先输入草稿并允许读取' : 'Type a draft and allow draft access' };
+	}
+	return {
+		pending: { label: zh ? '正在增强…' : 'Rewriting…', timeoutMs: DSH_GO_DEFERRED_MS },
+		result: async (signal) => {
+			const outcome = await enhance(scope, config, { draft, sessionId }, signal, lifetime, windowCache);
+			if (signal.aborted || lifetime.aborted) return;
+			return nativeRewriteEffects(outcome, draft, zh);
+		},
+	};
 }
 
 export const name = 'dsh-prompt-rewriter';
@@ -1944,6 +1974,13 @@ export function apply(ctx, rawConfig) {
 					fetch: (request) => handle(scope, config, request, lifetime.signal, windowCache),
 				}),
 			'dsh-prompt-rewriter: exact enhancement route',
+		);
+	});
+	ctx.inject(['llm', 'dshGo'], (scope) => {
+		scope.effect(
+			() => scope.dshGo.on('rewrite-draft', ({ draft, sessionId }, { locale }) =>
+				nativeRewrite(scope, config, draft, sessionId, locale, lifetime.signal, windowCache)),
+			'dsh-prompt-rewriter: DSH Go composer action',
 		);
 	});
 }

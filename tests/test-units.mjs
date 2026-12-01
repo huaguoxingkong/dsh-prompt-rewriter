@@ -16,6 +16,12 @@ function textMessage(role, text) {
   return { role, content: [{ type: 'text', text }] };
 }
 
+// Mirror optional Cordis injection: do not run callbacks for absent services.
+function injectAvailable(ctx, names, cb) {
+  if (names.every((name) => ctx[name] != null)) cb(ctx);
+  return () => {};
+}
+
 function harness({ derived, config = {} }) {
   const routes = [];
   const calls = [];
@@ -40,7 +46,7 @@ function harness({ derived, config = {} }) {
     },
     agentDefaultModel: { currentSelection: () => ({ provider: 'p1', model: 'm1' }) },
     effect: (fn) => { fn(); return () => {}; },
-    inject: (n, cb) => cb(ctx),
+    inject: (names, cb) => injectAvailable(ctx, names, cb),
     get(name) {
       if (name === 'llm') return llm;
       if (name === 'sessions') return this.sessions;
@@ -160,7 +166,7 @@ await test('budget: five percent of the window wins when the window is small', a
     sessionProjections: { snapshot: () => ({ asOfSeq: 1, values: { modelSelection: { lastUsed: { provider: 'p1', model: 'm1' }, next: { provider: 'p1', model: 'm1' } } } }) },
     agentDefaultModel: { currentSelection: () => ({ provider: 'p1', model: 'm1' }) },
     effect: (fn) => { fn(); return () => {}; },
-    inject: (n, cb) => cb(ctx),
+    inject: (names, cb) => injectAvailable(ctx, names, cb),
     get(name) {
       if (name === 'llm') return llm;
       if (name === 'sessions') return this.sessions;
@@ -207,7 +213,7 @@ await test('normalizeOutput: strips a fenced block', async () => {
     sessionProjections: { snapshot: () => ({ asOfSeq: 1, values: { modelSelection: { lastUsed: { provider: 'p1', model: 'm1' }, next: { provider: 'p1', model: 'm1' } } } }) },
     agentDefaultModel: { currentSelection: () => ({ provider: 'p1', model: 'm1' }) },
     effect: (fn) => { fn(); return () => {}; },
-    inject: (n, cb) => cb(ctx),
+    inject: (names, cb) => injectAvailable(ctx, names, cb),
     get(name) {
       if (name === 'llm') return llm;
       if (name === 'sessions') return this.sessions;
@@ -247,7 +253,7 @@ await test('two concurrent requests are handled independently', async () => {
     sessionProjections: { snapshot: () => ({ asOfSeq: 1, values: { modelSelection: { lastUsed: { provider: 'p1', model: 'm1' }, next: { provider: 'p1', model: 'm1' } } } }) },
     agentDefaultModel: { currentSelection: () => ({ provider: 'p1', model: 'm1' }) },
     effect: (fn) => { fn(); return () => {}; },
-    inject: (n, cb) => cb(ctx),
+    inject: (names, cb) => injectAvailable(ctx, names, cb),
     get(name) {
       if (name === 'llm') return llm;
       if (name === 'sessions') return this.sessions;
@@ -291,7 +297,7 @@ await test('the context window is looked up once per route, then cached', async 
     sessionProjections: { snapshot: () => ({ asOfSeq: 1, values: { modelSelection: { lastUsed: { provider: 'p1', model: 'm1' }, next: { provider: 'p1', model: 'm1' } } } }) },
     agentDefaultModel: { currentSelection: () => ({ provider: 'p1', model: 'm1' }) },
     effect: (fn) => { fn(); return () => {}; },
-    inject: (n, cb) => cb(ctx),
+    inject: (names, cb) => injectAvailable(ctx, names, cb),
     get(name) {
       if (name === 'llm') return llm;
       if (name === 'sessions') return this.sessions;
@@ -337,7 +343,7 @@ await test('a cancelled window lookup is not cached', async () => {
     sessionProjections: { snapshot: () => ({ asOfSeq: 1, values: { modelSelection: { lastUsed: { provider: 'p1', model: 'm1' }, next: { provider: 'p1', model: 'm1' } } } }) },
     agentDefaultModel: { currentSelection: () => ({ provider: 'p1', model: 'm1' }) },
     effect: (fn) => { fn(); return () => {}; },
-    inject: (n, cb) => cb(ctx),
+    inject: (names, cb) => injectAvailable(ctx, names, cb),
     get(name) {
       if (name === 'llm') return llm;
       if (name === 'sessions') return this.sessions;
