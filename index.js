@@ -1672,7 +1672,9 @@ function registerRewriteCommand(scope, config, lifetime, windowCache) {
 	const buildDefinition = (commandName) => ({
 		definitionId: SLASH_COMMAND_DEFINITION_ID,
 		name: commandName,
-		description: '用当前规则与模型增强提示词草稿（不自动发送）',
+		// The command palette shows this description verbatim, so it carries both
+		// languages: the host UI does not localize a command definition for us.
+		description: '用当前规则与模型增强提示词草稿（不自动发送）/ Enhance the prompt draft with the current model and rule set (does not send automatically)',
 		input: { hint: '<草稿>', attachments: true },
 		handler: (invocation) => commandRewrite(scope, config, commandName, invocation, lifetime, windowCache),
 	});
