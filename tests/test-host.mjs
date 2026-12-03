@@ -293,6 +293,38 @@ await test('DSH Go passes bridge cancellation to the active model and emits no l
 	assert.equal(await result, undefined);
 });
 
+await test('DSH Go tells the user why the rewrite failed instead of only that it failed', async () => {
+	// A provider that rejects the call for lack of credentials is one of the
+	// actionable causes the failure envelope already carries.
+	const authError = new Error('401 unauthorized');
+	authError.code = 'AUTH';
+	const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ throws: authError }) });
+	plugin.apply(ctx, {});
+	const draft = '把测试补齐';
+	const zh = await handlers.get('rewrite-draft')({ draft }, { locale: 'zh' }).result(new AbortController().signal);
+	assert.ok(zh.toast.startsWith('增强失败，草稿保持不变：'), `unexpected toast: ${zh.toast}`);
+	assert.match(zh.toast, /凭据/, 'the cause must survive into the toast');
+	assert.equal(zh.copy, undefined, 'a failed rewrite must not put anything on the clipboard');
+	const en = await handlers.get('rewrite-draft')({ draft }, { locale: 'en' }).result(new AbortController().signal);
+	assert.ok(en.toast.startsWith('Rewrite failed; draft kept: '), `unexpected toast: ${en.toast}`);
+	assert.match(en.toast, /凭据/, 'the cause must survive into the toast');
+});
+
+await test('DSH Go bounds a long failure reason in the toast', async () => {
+	// The failure message can be arbitrarily long (a provider error string), but
+	// the toast is one line: the reason is cut to 40 characters.
+	const long = 'x'.repeat(200);
+	const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ throws: new Error(long) }) });
+	plugin.apply(ctx, {});
+	const pending = handlers.get('rewrite-draft')({ draft: '把测试补齐' }, { locale: 'zh' });
+	const { toast } = await pending.result(new AbortController().signal);
+	const prefix = '增强失败，草稿保持不变：';
+	assert.ok(toast.startsWith(prefix), `unexpected toast: ${toast}`);
+	const reason = toast.slice(prefix.length);
+	assert.equal([...reason].length, 40, `the reason must be cut to 40 characters: ${reason}`);
+	assert.ok(!toast.includes('x'.repeat(41)), 'the toast must not carry the whole message');
+});
+
 /** The enhancement route. */
 function enhanceRoute(routes) {
 	return routeByPath(routes, '/api/prompt-enhance');
