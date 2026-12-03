@@ -377,6 +377,17 @@ await test('slash command /rewrite rewrites the draft with current settings and 
 	assert.match(userTurn(onlyCall(llm)), /交付范围只包含登录模块/);
 });
 
+await test('the /rewrite command description is bilingual', async () => {
+	// The host command palette renders the definition description verbatim, so
+	// it has to carry both the Chinese and the English wording.
+	const { ctx, registered } = makeCommandCtx({ llm: fakeLlm() });
+	plugin.apply(ctx, {});
+	const cmd = registered.get('rewrite');
+	assert.ok(cmd, 'expected /rewrite to be registered');
+	assert.match(cmd.description, /增强提示词草稿/, 'the Chinese wording must be present');
+	assert.match(cmd.description, /Enhance the prompt draft/, 'the English wording must be present');
+});
+
 await test('slash command /rewrite refuses empty input without calling the model', async () => {
 	const llm = fakeLlm();
 	const { ctx, registered } = makeCommandCtx({ llm });
