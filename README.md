@@ -37,7 +37,7 @@
 dsh plugin --profile desktop add dsh-prompt-rewriter
 ```
 
-**目录**：[30 秒上手](#30-秒上手) · [适合谁](#适合谁--不适合谁) · [用法](#用法) · [快捷键](#快捷键) · [设置](#设置) · [配置](#配置) · [工作原理](#工作原理) · [常见问题](#常见问题)
+**目录**：[30 秒上手](#30-秒上手) · [DSH Go](#dsh-go) · [适合谁](#适合谁--不适合谁) · [用法](#用法) · [快捷键](#快捷键) · [设置](#设置) · [配置](#配置) · [工作原理](#工作原理) · [常见问题](#常见问题)
 
 ---
 
@@ -58,6 +58,19 @@ dsh plugin --profile desktop add dsh-prompt-rewriter
 - 从 Release zip：到 [Releases](https://github.com/huaguoxingkong/dsh-prompt-rewriter/releases) 下载 zip，解压后 `npm install && dsh plugin --profile web add .`。
 
 ---
+
+## DSH Go
+
+在 **带原生插件桥接的 DSH Go 引擎**（如 App 的本机引擎）里安装。进入 App 的终端，从已经解压或检出的插件目录运行：
+
+```sh
+npm install --ignore-scripts
+dsh plugin --profile web add "$PWD"
+```
+
+保留这个安装目录；如果是在更新已加载的插件代码，请重启 App 内的引擎。打开会话，写好草稿，点输入框上方的 **增强提示词**，首次按提示允许读取草稿。增强结果复制到剪贴板：选中原草稿并粘贴，确认后自行发送。等待期间可以继续编辑，插件不会覆盖草稿或发送消息。
+
+原生入口复用同一个模型、规则及会话上下文设置，仅接收草稿文字，不读取输入框内尚未发送的附件。DSH Go 当前提供插入和复制，但没有原地替换草稿的效果，因此手机上使用复制粘贴；复制上限为 8000 个 Unicode 字符，超限会提示而非截断。需要支持延后效果的桥接（0.3.0+）；未接入桥接的主机或不转发桥接路由的中转连接不显示原生入口。桌面和 Web 的原地改写与撤销不变。详见 [DSH Go 主机与回退文档](https://github.com/ccch1mneyyy/dsh-Go/blob/main/docs/plugins/hosts.md)。
 
 ## 适合谁 / 不适合谁
 

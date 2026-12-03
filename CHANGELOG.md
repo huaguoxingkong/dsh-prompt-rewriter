@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
+## [Unreleased]
+
+**中文**
+
+### 新增
+
+- DSH Go 输入框上方新增「增强提示词」原生入口：沿用现有增强设置，结果复制到剪贴板，不改动草稿，也不自动发送。
+
+**English**
+
+### Added
+
+- DSH Go gained a native Rewrite action above the composer: it uses the existing enhancement settings and copies the result, leaving the draft untouched and never sending it.
+
 ## [1.10.2] - 2026-11-28
 
 **中文**

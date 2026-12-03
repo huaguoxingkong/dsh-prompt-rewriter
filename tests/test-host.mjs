@@ -130,12 +130,14 @@ function makeCtx({
 	selection = { provider: 'p1', model: 'm1' },
 	defaultSelection = { provider: 'p1', model: 'm1' },
 	derived = [],
+	dshGo,
 } = {}) {
 	const routes = [];
 	const effects = [];
 	const ctx = {
 		connection: { fetch: { register: (route) => { routes.push(route); return () => {}; } } },
 		llm,
+		dshGo,
 		sessions: { get: () => ({ id: 's1', deriveMessages: () => derived }) },
 		sessionProjections: { snapshot: () => ({ asOfSeq: 1, values: { modelSelection: { lastUsed: selection, next: selection } } }) },
 		agentDefaultModel: { currentSelection: () => defaultSelection },
@@ -145,7 +147,9 @@ function makeCtx({
 			if (typeof dispose === 'function') effects.push(dispose);
 			return () => {};
 		},
-		inject: (names, cb) => cb(ctx),
+		inject: (names, cb) => {
+			if (names.every((name) => ctx[name] !== undefined)) cb(ctx);
+		},
 		get(name) {
 			if (name === 'llm') return llm;
 			if (name === 'sessions') return this.sessions;
@@ -193,6 +197,133 @@ function routeByPath(routes, path) {
 	assert.ok(found, `expected a route at ${path}; got ${routes.map((r) => r.path).join(', ')}`);
 	return found;
 }
+
+function makeNativeCtx(options) {
+	const handlers = new Map();
+	const dshGo = { on: (id, handler) => {
+		handlers.set(id, handler);
+		return () => handlers.delete(id);
+	} };
+	return { ...makeCtx({ ...options, dshGo }), handlers };
+}
+
+await test('DSH Go capsule defers rewriting, then copies the result without editing or sending the draft', async () => {
+	const llm = fakeLlm({ textParts: ['ENHANCED\n列出回归测试和验收标准。'] });
+	const { ctx, handlers } = makeNativeCtx({
+		llm,
+		selection: { provider: 'p1', model: 'session-model' },
+		derived: [textMessage('user', '交付范围只包含登录模块。')],
+	});
+	plugin.apply(ctx, {});
+	const { dshGo } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+	assert.equal(dshGo?.v, 1);
+	assert.deepEqual(dshGo.wants, ['draft']);
+	const [capsule] = dshGo.contributes['composer.actions'];
+	assert.equal(capsule.effect, undefined, 'the app should invoke the host handler');
+	assert.equal(typeof handlers.get(capsule.id), 'function');
+	const draft = '把测试补齐';
+	const pending = handlers.get(capsule.id)({ draft, sessionId: 's1' }, { locale: 'zh-CN' });
+	assert.ok(pending.pending.timeoutMs <= 60_000);
+	assert.equal(llm.calls.length, 0, 'do not start the model before the bridge accepts pending');
+	const effects = await pending.result(new AbortController().signal);
+	assert.equal(effects.copy, '列出回归测试和验收标准。');
+	assert.deepEqual(Object.keys(effects).sort(), ['copy', 'toast']);
+	assert.equal(onlyCall(llm).model, 'session-model');
+	assert.equal(onlyCall(llm).sessionId, 's1');
+	assert.match(userTurn(onlyCall(llm)), /把测试补齐/);
+	assert.match(userTurn(onlyCall(llm)), /交付范围只包含登录模块/);
+});
+
+await test('DSH Go does not start a rewrite without a readable, nonblank draft', async () => {
+	const llm = fakeLlm();
+	const { ctx, handlers } = makeNativeCtx({ llm });
+	plugin.apply(ctx, {});
+	const tap = handlers.get('rewrite-draft');
+	for (const draft of [undefined, ' \n ']) {
+		assert.deepEqual(tap({ draft }, { locale: 'en-US' }), { toast: 'Type a draft and allow draft access' });
+	}
+	assert.equal(llm.calls.length, 0);
+});
+
+await test('DSH Go leaves the clipboard alone when the rewrite returns the original draft', async () => {
+	const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ textParts: ['UNCHANGED\n列出验收标准。'] }) });
+	plugin.apply(ctx, {});
+	const pending = handlers.get('rewrite-draft')({ draft: '列出验收标准。' }, { locale: 'en' });
+	assert.deepEqual(await pending.result(new AbortController().signal), { toast: 'The draft is unchanged' });
+});
+
+await test('DSH Go does not silently truncate a result above the bridge clipboard limit', async () => {
+	const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ textParts: ['测'.repeat(8001)] }) });
+	plugin.apply(ctx, {});
+	const pending = handlers.get('rewrite-draft')({ draft: '列出验收标准。' }, { locale: 'zh' });
+	assert.deepEqual(await pending.result(new AbortController().signal), { toast: '结果超过复制上限，请缩短草稿后重试' });
+});
+
+await test('DSH Go accepts 8000 Unicode code points for clipboard copy', async () => {
+	const text = '测'.repeat(7999) + '🧪';
+	const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ textParts: [text] }) });
+	plugin.apply(ctx, {});
+	const pending = handlers.get('rewrite-draft')({ draft: '列出验收标准。' }, { locale: 'zh' });
+	assert.equal((await pending.result(new AbortController().signal)).copy, text);
+});
+
+await test('DSH Go reports empty output when the bridge would discard every character', async () => {
+	const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ textParts: ['\u0000'] }) });
+	plugin.apply(ctx, {});
+	const pending = handlers.get('rewrite-draft')({ draft: 'List acceptance checks.' }, { locale: 'en' });
+	assert.deepEqual(await pending.result(new AbortController().signal), { toast: 'Rewrite failed; draft kept' });
+});
+
+await test('DSH Go passes bridge cancellation to the active model and emits no late effects', async () => {
+	const llm = fakeLlm();
+	let markStarted;
+	const started = new Promise((resolve) => { markStarted = resolve; });
+	llm.prepareCall = async (_config, signal) => new Promise((_resolve, reject) => {
+		signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+		markStarted(signal);
+	});
+	const { ctx, handlers } = makeNativeCtx({ llm });
+	plugin.apply(ctx, {});
+	const pending = handlers.get('rewrite-draft')({ draft: '列出验收标准。' }, { locale: 'zh' });
+	const controller = new AbortController();
+	const result = pending.result(controller.signal);
+	const modelSignal = await started;
+	controller.abort();
+	assert.equal(modelSignal.aborted, true);
+	assert.equal(await result, undefined);
+});
+
+await test('DSH Go tells the user why the rewrite failed instead of only that it failed', async () => {
+	// A provider that rejects the call for lack of credentials is one of the
+	// actionable causes the failure envelope already carries.
+	const authError = new Error('401 unauthorized');
+	authError.code = 'AUTH';
+	const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ throws: authError }) });
+	plugin.apply(ctx, {});
+	const draft = '把测试补齐';
+	const zh = await handlers.get('rewrite-draft')({ draft }, { locale: 'zh' }).result(new AbortController().signal);
+	assert.ok(zh.toast.startsWith('增强失败，草稿保持不变：'), `unexpected toast: ${zh.toast}`);
+	assert.match(zh.toast, /凭据/, 'the cause must survive into the toast');
+	assert.equal(zh.copy, undefined, 'a failed rewrite must not put anything on the clipboard');
+	const en = await handlers.get('rewrite-draft')({ draft }, { locale: 'en' }).result(new AbortController().signal);
+	assert.ok(en.toast.startsWith('Rewrite failed; draft kept: '), `unexpected toast: ${en.toast}`);
+	assert.match(en.toast, /凭据/, 'the cause must survive into the toast');
+});
+
+await test('DSH Go bounds a long failure reason in the toast', async () => {
+	// The failure message can be arbitrarily long (a provider error string), but
+	// the toast is one line: the reason is cut to 40 characters.
+	const long = 'x'.repeat(200);
+	const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ throws: new Error(long) }) });
+	plugin.apply(ctx, {});
+	const pending = handlers.get('rewrite-draft')({ draft: '把测试补齐' }, { locale: 'zh' });
+	const { toast } = await pending.result(new AbortController().signal);
+	const prefix = '增强失败，草稿保持不变：';
+	assert.ok(toast.startsWith(prefix), `unexpected toast: ${toast}`);
+	const reason = toast.slice(prefix.length);
+	assert.equal([...reason].length, 40, `the reason must be cut to 40 characters: ${reason}`);
+	assert.ok(!toast.includes('x'.repeat(41)), 'the toast must not carry the whole message');
+});
 
 /** The enhancement route. */
 function enhanceRoute(routes) {
