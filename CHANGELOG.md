@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
+## [Unreleased]
+
+**中文**
+
+### 修复
+
+- 失败提示不再只显示约 13 个汉字：提示区域宽度改为随窗口放大的上限，点按或键盘聚焦失败文案可展开完整原因，触屏也能看到全文（issue #19）。
+
+**English**
+
+### Fixed
+
+- Failure notices no longer stop at roughly 13 CJK characters: the notice uses a responsive width cap and opens the full reason in a floating panel on click or keyboard focus, so touch users can read it too (issue #19).
+
 ## [1.10.2] - 2026-11-28
 
 **中文**

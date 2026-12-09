@@ -989,6 +989,52 @@ await test('a failure shows its reason on screen, not only in title', async () =
 	assert.notEqual(notice, hidden, 'the reason must live in a visible element');
 });
 
+await test('a long failure reason opens in full without a hover tooltip', async () => {
+	const reason = `模型请求失败：${'DeepSeek 返回了很长的错误说明'.repeat(8)}`;
+	nextResponse = { body: { ok: false, code: 'UNKNOWN', message: reason } };
+	const helper = makeHelpers();
+	const mounted = mountComponent(composerRegistration(installPlugin()).component, helper.props);
+	findButton(mounted.tree).props.onClick();
+	await sleep(0);
+	let nodes = flatten(mounted.rerender().tree);
+	const trigger = nodes.find((node) => node.props?.className === 'dsh-pe_notice_button');
+	assert.ok(trigger, 'the failure text is a disclosure button');
+	assert.equal(trigger.type, 'button', 'a native button is keyboard-focusable');
+	assert.equal(trigger.props.type, 'button', 'an explicit type keeps it from submitting a form');
+	assert.equal(trigger.props.title, reason);
+	assert.equal(trigger.props['aria-expanded'], 'false');
+
+	trigger.props.onClick({ preventDefault() {}, stopPropagation() {} });
+	nodes = flatten(mounted.rerender().tree);
+	const detail = nodes.find((node) => node.props?.className === 'dsh-pe_detail');
+	assert.ok(detail, 'clicking the notice opens the full reason');
+	assert.equal(textOf(detail), reason);
+	assert.equal(detail.props.role, 'note');
+	const openTrigger = nodes.find((node) => node.props?.className === 'dsh-pe_notice_button');
+	assert.equal(openTrigger.props['aria-expanded'], 'true');
+
+	openTrigger.props.onClick({ preventDefault() {}, stopPropagation() {} });
+	nodes = flatten(mounted.rerender().tree);
+	assert.equal(nodes.some((node) => node.props?.className === 'dsh-pe_detail'), false, 'a second click closes it');
+
+	// The same entry closes on Esc or on a click outside the seat.
+	nodes.find((node) => node.props?.className === 'dsh-pe_notice_button')
+		.props.onClick({ preventDefault() {}, stopPropagation() {} });
+	nodes = flatten(mounted.rerender().tree);
+	assert.ok(nodes.some((node) => node.props?.className === 'dsh-pe_detail'));
+	globalThis.__peDocListeners.keydown({ key: 'Escape' });
+	nodes = flatten(mounted.rerender().tree);
+	assert.equal(nodes.some((node) => node.props?.className === 'dsh-pe_detail'), false, 'Esc closes it');
+
+	nodes.find((node) => node.props?.className === 'dsh-pe_notice_button')
+		.props.onClick({ preventDefault() {}, stopPropagation() {} });
+	nodes = flatten(mounted.rerender().tree);
+	assert.ok(nodes.some((node) => node.props?.className === 'dsh-pe_detail'));
+	globalThis.__peDocListeners.pointerdown({ target: { closest: () => null } });
+	nodes = flatten(mounted.rerender().tree);
+	assert.equal(nodes.some((node) => node.props?.className === 'dsh-pe_detail'), false, 'an outside click closes it');
+});
+
 await test('a successful run in context mode is reported in the accessible name', async () => {
 	// The tooltip may describe what the last run did; the DOT may not (see the
 	// dedicated mark tests below). This case pins only the accessible name.
@@ -2274,6 +2320,11 @@ await test('composer seat stays decoupled from host geometry', () => {
 	const rule = /\.dsh-pe_root\{([^}]*)\}/u.exec(joined)?.[1] ?? '';
 	assert.ok(/flex:0 0 auto/u.test(rule), 'seat must not shrink into neighbours');
 	assert.ok(/max-width:100%/u.test(rule), 'seat must bound its own width');
+	const noticeRule = /\.dsh-pe_root\[data-notice="true"\]\{([^}]*)\}/u.exec(joined)?.[1] ?? '';
+	assert.ok(/max-width:clamp\(172px,45vw,360px\)/u.test(noticeRule), 'a notice may use the responsive budget from issue #19');
+	assert.equal(/max-width:172px/u.test(noticeRule), false, 'the old hard 172px cap must be gone');
+	assert.ok(/\.dsh-pe_notice_button:focus-visible\{/u.test(joined), 'the failure text must be keyboard-visible');
+	assert.ok(/\.dsh-pe_detail\{/u.test(joined), 'the full reason needs its own floating panel');
 	assert.equal(/margin-[a-z]+:-\d/u.test(rule), false, 'no negative margin');
 	// A skin can zero the row gap, so the seat may not close a gap it does not own:
 	// the old 7px visual drift ran over the model control in exactly that case (#9).

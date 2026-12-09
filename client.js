@@ -85,7 +85,7 @@ window.__ModuleLoader__.load({
 			'.dsh-pe_root{display:flex;flex:0 0 auto;align-items:center;min-width:0;max-width:100%;',
 			'margin-inline-end:6px;position:relative;transform:translateX(var(--dsh-pe-seat-nudge,0px))}',
 			// A notice carries text, so it drops the shift and bounds its own width.
-			'.dsh-pe_root[data-notice="true"]{max-width:172px;transform:none}',
+			'.dsh-pe_root[data-notice="true"]{max-width:clamp(172px,45vw,360px);transform:none}',
 			// 22x22 hit target inside the 28px-tall toolbar row: comfortably clickable
 			// while still reading as a compact toolbar control.
 			'.dsh-pe_button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;',
@@ -190,6 +190,14 @@ window.__ModuleLoader__.load({
 			'white-space:nowrap;font-size:11px;line-height:16px;',
 			'color:var(--dsw-alias-state-error-primary)}',
 			'.dsh-pe_notice[data-tone="info"]{color:var(--dsw-alias-label-secondary)}',
+			// The failure text is a disclosure button: click or keyboard focus opens
+			// the full reason in a floating panel, so touch and keyboard users do not
+			// have to find the native title tooltip.
+			'.dsh-pe_notice_button{display:block;box-sizing:border-box;width:100%;min-width:0;',
+			'margin:0;padding:0;border:0;background:none;font:inherit;color:inherit;',
+			'text-align:start;cursor:help;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+			'.dsh-pe_notice_button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary-new-colorprimary-new-color,#4176e6);',
+			'outline-offset:1px;border-radius:3px}',
 			// What the last run actually did: which rule set ran and what the model
 			// answered. Floated ABOVE the seat (absolute, pointer-events:none) so it can
 			// never disturb the fixed spacing of this row; it fades out by itself after
@@ -203,6 +211,14 @@ window.__ModuleLoader__.load({
 			'@keyframes dsh-pe-status{0%{opacity:0;transform:translateY(2px)}6%{opacity:1;transform:none}',
 			'86%{opacity:1;transform:none}100%{opacity:0}}',
 			'@media (prefers-reduced-motion:reduce){.dsh-pe_status{animation:none}}',
+			// Full failure reason, floated above the seat. It is a sibling of the
+			// notice so the notice's ellipsis can never clip it.
+			'.dsh-pe_detail{position:absolute;left:0;right:auto;bottom:calc(100% + 6px);z-index:3;box-sizing:border-box;',
+			'width:max-content;max-width:min(420px,80vw);padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);',
+			'border-radius:8px;background:var(--dsw-alias-bg-layer-2,#242424);',
+			'color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px;',
+			'white-space:pre-wrap;overflow-wrap:anywhere;text-align:start;',
+			'box-shadow:0 4px 14px rgba(0,0,0,.28)}',
 			'.dsh-pe_sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;',
 			'clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}',
 
@@ -1163,6 +1179,7 @@ window.__ModuleLoader__.load({
 			// One state for "open" and "where": a boolean plus a position could disagree.
 			const [ruleMenu, setRuleMenu] = useState(null);
 			const [ruleActiveIndex, setRuleActiveIndex] = useState(0);
+			const [failureDetailOpen, setFailureDetailOpen] = useState(false);
 			const badgeRef = useRef(null);
 			const menuRef = useRef(null);
 			useEffect(() => {
@@ -2187,6 +2204,29 @@ window.__ModuleLoader__.load({
 				return () => document.removeEventListener('pointerdown', onPointerDown, true);
 			}, [ruleMenu]);
 
+			// A failure can be dismissed by the next run, a click anywhere else, or Esc.
+			useEffect(() => {
+				setFailureDetailOpen(false);
+			}, [failure, busy]);
+
+			useEffect(() => {
+				if (!failureDetailOpen || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+				const onPointerDown = (event) => {
+					const target = event?.target;
+					if (target && typeof target.closest === 'function' && target.closest('.dsh-pe_root')) return;
+					setFailureDetailOpen(false);
+				};
+				const onKeyDown = (event) => {
+					if (event.key === 'Escape') setFailureDetailOpen(false);
+				};
+				document.addEventListener('pointerdown', onPointerDown, true);
+				document.addEventListener('keydown', onKeyDown);
+				return () => {
+					document.removeEventListener('pointerdown', onPointerDown, true);
+					document.removeEventListener('keydown', onKeyDown);
+				};
+			}, [failureDetailOpen]);
+
 			// Move focus into the menu so the arrow keys and Esc work immediately; the
 			// active item is announced through aria-activedescendant instead of per-item
 			// focus, which keeps the ring on one element.
@@ -2284,7 +2324,21 @@ window.__ModuleLoader__.load({
 				ruleMenu !== null ? ruleMenuNode() : null,
 				// A failure keeps its reason on screen, inline and width-capped so it can
 				// never overlap the model label or be clipped by the composer card.
-				failure !== null && h('span', { className: 'dsh-pe_notice', 'data-tone': 'error', role: 'alert', title: failure }, failure),
+				failure !== null && h('span', { className: 'dsh-pe_notice', 'data-tone': 'error', role: 'alert' },
+					h('button', {
+						type: 'button',
+						className: 'dsh-pe_notice_button',
+						title: failure,
+						'aria-expanded': failureDetailOpen ? 'true' : 'false',
+						onMouseDown: (event) => event.preventDefault(),
+						onClick: (event) => {
+							event.preventDefault();
+							event.stopPropagation();
+							setFailureDetailOpen((open) => !open);
+						},
+					}, failure),
+				),
+				failure !== null && failureDetailOpen ? h('div', { className: 'dsh-pe_detail', role: 'note' }, failure) : null,
 				notice !== null && !busy && failure === null ? h('span', { className: 'dsh-pe_notice', 'data-tone': 'info', title: notice }, notice) : null,
 				// Floated above the seat, never inline: this row's spacing is fixed by
 				// issue #9, so a status line must not be able to push the model label.
