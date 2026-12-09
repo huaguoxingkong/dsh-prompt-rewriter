@@ -11,13 +11,13 @@
 
 ### 修复
 
-- 失败提示不再只显示约 13 个汉字：提示区域宽度改为随窗口放大的上限，点按或键盘聚焦失败文案可展开完整原因，触屏也能看到全文（issue #19）。
+- 失败提示不再只显示约 13 个汉字：提示区域宽度改为随窗口放大的上限，点按失败文案或聚焦后按 Enter/空格可展开完整原因；浮层按提示区域自身宽度收窄，不再被会话区裁切，触屏也能看到全文（issue #19）。
 
 **English**
 
 ### Fixed
 
-- Failure notices no longer stop at roughly 13 CJK characters: the notice uses a responsive width cap and opens the full reason in a floating panel on click or keyboard focus, so touch users can read it too (issue #19).
+- Failure notices no longer stop at roughly 13 CJK characters: the notice uses a responsive width cap, clicking the failure text or focusing it and pressing Enter/Space opens the full reason, and the panel is capped to the seat width so the conversation area cannot clip it; touch users can read it too (issue #19).
 
 ## [1.10.2] - 2026-11-28
 

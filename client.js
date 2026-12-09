@@ -212,9 +212,10 @@ window.__ModuleLoader__.load({
 			'86%{opacity:1;transform:none}100%{opacity:0}}',
 			'@media (prefers-reduced-motion:reduce){.dsh-pe_status{animation:none}}',
 			// Full failure reason, floated above the seat. It is a sibling of the
-			// notice so the notice's ellipsis can never clip it.
+			// notice so the notice's ellipsis can never clip it; its width is bounded by
+			// the seat, which keeps it inside the host's scrolling conversation area.
 			'.dsh-pe_detail{position:absolute;left:0;right:auto;bottom:calc(100% + 6px);z-index:3;box-sizing:border-box;',
-			'width:max-content;max-width:min(420px,80vw);padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);',
+			'width:max-content;max-width:min(420px,100%);padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);',
 			'border-radius:8px;background:var(--dsw-alias-bg-layer-2,#242424);',
 			'color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px;',
 			'white-space:pre-wrap;overflow-wrap:anywhere;text-align:start;',

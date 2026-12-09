@@ -2325,6 +2325,7 @@ await test('composer seat stays decoupled from host geometry', () => {
 	assert.equal(/max-width:172px/u.test(noticeRule), false, 'the old hard 172px cap must be gone');
 	assert.ok(/\.dsh-pe_notice_button:focus-visible\{/u.test(joined), 'the failure text must be keyboard-visible');
 	assert.ok(/\.dsh-pe_detail\{/u.test(joined), 'the full reason needs its own floating panel');
+	assert.ok(/max-width:min\(420px,100%\)/u.test(joined), 'the panel is bounded by the seat, not the bare viewport');
 	assert.equal(/margin-[a-z]+:-\d/u.test(rule), false, 'no negative margin');
 	// A skin can zero the row gap, so the seat may not close a gap it does not own:
 	// the old 7px visual drift ran over the model control in exactly that case (#9).
