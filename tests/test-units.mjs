@@ -1,6 +1,8 @@
 // Unit tests for the pure helpers, which the integration tests only exercised
 // indirectly. These need no ctx, no session, and no model.
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
+import { compareZipMembers, describeZipDiff } from '../scripts/zip-members.mjs';
 
 const plugin = await import('../index.js');
 
@@ -357,6 +359,101 @@ await test('a cancelled window lookup is not cached', async () => {
   assert.equal(first.ok, true, 'a metadata failure must not fail the request');
   await (await enhanceRoute(routes).fetch(post({ sessionId: 's1', draft: 'd' }))).json();
   assert.equal(lookups, 2, 'the failed lookup must be retried, not cached');
+});
+
+// --- release asset comparison (scripts/zip-members.mjs) ---------------------
+// The workflow rebuilds the release zip from the same tarball, so two archives
+// of identical files differ in bytes. The comparison must look at members, and
+// it must still fail when a member is missing or its content changed.
+
+/** Build a STORED (uncompressed) zip with a caller-chosen timestamp. */
+function makeZip(entries, dosTime) {
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, text] of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const data = Buffer.from(text, 'utf8');
+    const crc = zlib.crc32 ? zlib.crc32(data) : 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);            // stored
+    local.writeUInt16LE(dosTime, 10);
+    local.writeUInt16LE(0x21, 12);        // 1980-01-01
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    chunks.push(local, nameBuf, data);
+    const dir = Buffer.alloc(46);
+    dir.writeUInt32LE(0x02014b50, 0);
+    dir.writeUInt16LE(20, 4);
+    dir.writeUInt16LE(20, 6);
+    dir.writeUInt16LE(0, 8);
+    dir.writeUInt16LE(0, 10);             // stored
+    dir.writeUInt16LE(dosTime, 12);
+    dir.writeUInt16LE(0x21, 14);
+    dir.writeUInt32LE(crc, 16);
+    dir.writeUInt32LE(data.length, 20);
+    dir.writeUInt32LE(data.length, 24);
+    dir.writeUInt16LE(nameBuf.length, 28);
+    dir.writeUInt32LE(offset, 42);
+    central.push(dir, nameBuf);
+    offset += local.length + nameBuf.length + data.length;
+  }
+  const centralBuf = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...chunks, centralBuf, eocd]);
+}
+
+const ZIP_FILES = [
+  ['dsh-prompt-rewriter-1.11.0/package.json', '{"version":"1.11.0"}'],
+  ['dsh-prompt-rewriter-1.11.0/index.js', 'export const name = "x";'],
+  ['dsh-prompt-rewriter-1.11.0/README.md', '# readme'],
+];
+
+await test('release zip comparison: same members with different zip metadata pass', async () => {
+  const local = makeZip(ZIP_FILES, 0x0021);
+  const rebuilt = makeZip(ZIP_FILES, 0x7a2c);   // the workflow's own timestamp
+  const diff = compareZipMembers(rebuilt, local);
+  assert.equal(diff.ok, true, describeZipDiff(diff));
+  assert.equal(diff.count, 3, 'every shipped member is counted');
+});
+
+await test('release zip comparison: a missing member fails and is named', async () => {
+  const local = makeZip(ZIP_FILES, 0x0021);
+  const rebuilt = makeZip(ZIP_FILES.slice(0, 2), 0x7a2c);
+  const diff = compareZipMembers(rebuilt, local);
+  assert.equal(diff.ok, false, 'a missing file must not pass');
+  assert.deepEqual(diff.missing, ['dsh-prompt-rewriter-1.11.0/README.md']);
+  assert.match(describeZipDiff(diff), /missing from release: .*README\.md/u);
+});
+
+await test('release zip comparison: changed content fails with both hashes', async () => {
+  const local = makeZip(ZIP_FILES, 0x0021);
+  const altered = [ZIP_FILES[0], ZIP_FILES[1], [ZIP_FILES[2][0], '# tampered']];
+  const diff = compareZipMembers(makeZip(altered, 0x7a2c), local);
+  assert.equal(diff.ok, false, 'a changed file must not pass');
+  assert.equal(diff.changed.length, 1);
+  assert.equal(diff.changed[0].name, 'dsh-prompt-rewriter-1.11.0/README.md');
+  assert.notEqual(diff.changed[0].release, diff.changed[0].local);
+  assert.match(describeZipDiff(diff), /content differs: .*README\.md \(/u);
+});
+
+await test('release zip comparison: an extra member fails', async () => {
+  const local = makeZip(ZIP_FILES, 0x0021);
+  const padded = [...ZIP_FILES, ['dsh-prompt-rewriter-1.11.0/stray.txt', 'stray']];
+  const diff = compareZipMembers(makeZip(padded, 0x7a2c), local);
+  assert.equal(diff.ok, false, 'an extra file must not pass');
+  assert.deepEqual(diff.extra, ['dsh-prompt-rewriter-1.11.0/stray.txt']);
 });
 
 console.log(failures === 0 ? '\nALL UNIT TESTS PASSED' : `\n${failures} UNIT TEST(S) FAILED`);

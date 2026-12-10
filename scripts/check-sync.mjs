@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { compareZipMembers, describeZipDiff } from './zip-members.mjs';
 
 const BUNDLE = path.resolve(import.meta.dirname, '..');
 const arg = (name, fallback) => {
@@ -124,8 +125,23 @@ const main = async () => {
 			if (!Buffer.isBuffer(dl)) {
 				check('release zip == local zip', false, 'download failed ' + JSON.stringify(dl));
 			} else {
-				const want = sha(fs.readFileSync(localZip));
-				check('release zip == local zip', sha(dl) === want, sha(dl) === want ? want : sha(dl) + ' vs ' + want);
+				// Byte equality is the wrong question: the workflow rebuilds the zip
+				// from the same tarball, so timestamps and compression differ while the
+				// 35 shipped files are identical. Compare every member by content
+				// instead — never by size or entry count.
+				let verdict;
+				try {
+					verdict = compareZipMembers(dl, fs.readFileSync(localZip));
+				} catch (err) {
+					verdict = { ok: false, detail: 'zip could not be read: ' + err.message };
+				}
+				check(
+					'release zip == local zip (same members, same content)',
+					verdict.ok === true,
+					verdict.ok === true
+						? verdict.count + ' members match by sha256'
+						: (verdict.detail ?? describeZipDiff(verdict)),
+				);
 			}
 		}
 		check('release body is not empty', Boolean((release.body || '').trim()), String((release.body || '').length) + ' chars');
