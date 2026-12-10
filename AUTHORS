@@ -3,5 +3,6 @@
 dsh-prompt-rewriter 的作者与维护者：
 
 - 划过星空 (@huaguoxingkong) — 作者、维护者
+- raj601822-debug (@raj601822-debug) — 贡献者（DSH Go 原生入口、/rewrite 斜杠命令）
 
 问题报告者与修法建议者的致谢见 README 的「致谢 / Acknowledgements」一节，以及各版本 CHANGELOG 条目末尾。
