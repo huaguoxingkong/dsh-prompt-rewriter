@@ -116,6 +116,7 @@ The rule set can be switched (Legacy / Intent-first / WorkBuddy) without changin
 - **For faster results**: an enhancement is a real model call; a faster model is often the difference between a few seconds and ten-plus seconds. To pin a model to enhancement only, open `Settings → Prompt Enhance` and turn on “Which model rewrites”.
 - **You can switch away while it runs**: the task keeps running in the background and writes the result back when you return; two sessions can each run one independently.
 - **With attachments or links in the composer**: attachments and links count as “what you already said”; the rewrite only touches the sentence next to them, and the references and link chips stay intact.
+- **Slash command**: run `/rewrite <draft>` (or `/prompt-rewrite` if another plugin owns `/rewrite`) on Desktop or Web to rewrite a draft using your current model, rule set, context, and attachment settings without sending a message to the agent. Verified on Desktop and Web; not yet verified on DS Harness Remote or DSH Go.
 
 ---
 

@@ -131,6 +131,7 @@ function makeCtx({
 	defaultSelection = { provider: 'p1', model: 'm1' },
 	derived = [],
 	dshGo,
+	commands,
 } = {}) {
 	const routes = [];
 	const effects = [];
@@ -138,6 +139,7 @@ function makeCtx({
 		connection: { fetch: { register: (route) => { routes.push(route); return () => {}; } } },
 		llm,
 		dshGo,
+		commands,
 		sessions: { get: () => ({ id: 's1', deriveMessages: () => derived }) },
 		sessionProjections: { snapshot: () => ({ asOfSeq: 1, values: { modelSelection: { lastUsed: selection, next: selection } } }) },
 		agentDefaultModel: { currentSelection: () => defaultSelection },
@@ -333,6 +335,158 @@ await test('DSH Go bounds the WHOLE toast to 40 characters, in both locales', as
 	// smaller: 11 prefix + 1 separator leaves 28, and 26 + 2 leaves 12.
 	const zhToast = await handlers.get('rewrite-draft')({ draft: '把测试补齐' }, { locale: 'zh' }).result(new AbortController().signal);
 	assert.equal([...zhToast.toast].length, 40, 'a long reason fills the remaining budget exactly');
+});
+
+function makeCommandCtx({ occupied = [], ...options } = {}) {
+	const registered = new Map();
+	const taken = new Set(occupied);
+	const commands = {
+		register: (definition) => {
+			if (taken.has(definition.name) || registered.has(definition.name)) {
+				throw new Error(`command "${definition.name}" is already registered`);
+			}
+			registered.set(definition.name, definition);
+			return () => registered.delete(definition.name);
+		},
+	};
+	return { ...makeCtx({ ...options, commands }), registered };
+}
+
+await test('slash command /rewrite rewrites the draft with current settings and session context', async () => {
+	const llm = fakeLlm({ textParts: ['ENHANCED\n列出登录模块的回归测试和验收标准。'] });
+	const { ctx, registered } = makeCommandCtx({
+		llm,
+		selection: { provider: 'p1', model: 'session-model' },
+		derived: [textMessage('user', '交付范围只包含登录模块。')],
+	});
+	plugin.apply(ctx, {});
+	const cmd = registered.get('rewrite');
+	assert.ok(cmd, 'expected /rewrite to be registered');
+	assert.equal(cmd.definitionId, 'dsh-prompt-rewriter/rewrite');
+	assert.equal(cmd.input?.attachments, true);
+	const res = await cmd.handler({
+		rawInput: ' 把测试补齐',
+		agent: { session: { id: 's1' } },
+		attachments: [],
+		signal: new AbortController().signal,
+	});
+	assert.deepEqual(res, { kind: 'success', text: '列出登录模块的回归测试和验收标准。' });
+	assert.equal(onlyCall(llm).model, 'session-model');
+	assert.equal(onlyCall(llm).sessionId, 's1');
+	assert.match(userTurn(onlyCall(llm)), /把测试补齐/);
+	assert.match(userTurn(onlyCall(llm)), /交付范围只包含登录模块/);
+});
+
+await test('the /rewrite command description is bilingual', async () => {
+	// The host command palette renders the definition description verbatim, so
+	// it has to carry both the Chinese and the English wording.
+	const { ctx, registered } = makeCommandCtx({ llm: fakeLlm() });
+	plugin.apply(ctx, {});
+	const cmd = registered.get('rewrite');
+	assert.ok(cmd, 'expected /rewrite to be registered');
+	assert.match(cmd.description, /增强提示词草稿/, 'the Chinese wording must be present');
+	assert.match(cmd.description, /Enhance the prompt draft/, 'the English wording must be present');
+});
+
+await test('slash command /rewrite refuses empty input without calling the model', async () => {
+	const llm = fakeLlm();
+	const { ctx, registered } = makeCommandCtx({ llm });
+	plugin.apply(ctx, {});
+	const cmd = registered.get('rewrite');
+	for (const rawInput of ['', '   \n\t ']) {
+		const res = await cmd.handler({
+			rawInput,
+			agent: { session: { id: 's1' } },
+			attachments: [],
+			signal: new AbortController().signal,
+		});
+		assert.equal(res.kind, 'error');
+		assert.match(res.text, /\/rewrite/);
+	}
+	assert.equal(llm.calls.length, 0);
+});
+
+await test('slash command /rewrite forwards admitted image and file attachments when enabled', async () => {
+	const llm = fakeLlm({ textParts: ['ENHANCED\n参考截图和日志修复登录报错。'] });
+	const { ctx, registered } = makeCommandCtx({ llm });
+	ctx.attachments = fakeAttachments();
+	plugin.apply(ctx, { referenceImages: true, referenceFiles: true });
+	const cmd = registered.get('rewrite');
+	const res = await cmd.handler({
+		rawInput: ' 看这个报错',
+		agent: { session: { id: 's1' } },
+		attachments: [
+			{ type: 'image', attachment: { attachmentId: 'img-1', mediaType: 'image/png', bytes: 120, width: 10, height: 10 } },
+			{ type: 'file', attachment: { attachmentId: 'file-1', mediaType: 'text/plain', bytes: 64, name: 'error.log' } },
+		],
+		signal: new AbortController().signal,
+	});
+	assert.equal(res.kind, 'success');
+	const parts = onlyCall(llm).messages[0].content;
+	assert.ok(parts.some((p) => p.type === 'image' && p.attachment?.attachmentId === 'img-1'));
+	assert.ok(parts.some((p) => p.type === 'file' && p.attachment?.attachmentId === 'file-1' && p.name === 'error.log'));
+});
+
+await test('slash command /rewrite respects disabled referenceImages and referenceFiles switches', async () => {
+	const llm = fakeLlm({ textParts: ['ENHANCED\n排查 error.log 里的报错。'] });
+	const { ctx, registered } = makeCommandCtx({ llm });
+	ctx.attachments = fakeAttachments();
+	plugin.apply(ctx, { referenceImages: false, referenceFiles: false });
+	const cmd = registered.get('rewrite');
+	const res = await cmd.handler({
+		rawInput: ' 查报错',
+		agent: { session: { id: 's1' } },
+		attachments: [
+			{ type: 'image', attachment: { attachmentId: 'img-1', mediaType: 'image/png', bytes: 120, width: 10, height: 10 } },
+			{ type: 'file', attachment: { attachmentId: 'file-1', mediaType: 'text/plain', bytes: 64, name: 'dir/error.log' } },
+		],
+		signal: new AbortController().signal,
+	});
+	assert.equal(res.kind, 'success');
+	const parts = onlyCall(llm).messages[0].content;
+	assert.equal(parts.some((p) => p.type === 'image'), false);
+	assert.equal(parts.some((p) => p.type === 'file'), false);
+	assert.match(parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n'), /error\.log/);
+});
+
+await test('slash command falls back to /prompt-rewrite on collision and stays safe when both are occupied', async () => {
+	const llm = fakeLlm({ textParts: ['ENHANCED\n补齐单测。'] });
+	const fallbackRun = makeCommandCtx({ llm, occupied: ['rewrite'] });
+	plugin.apply(fallbackRun.ctx, {});
+	assert.equal(fallbackRun.registered.has('rewrite'), false);
+	const fallbackCmd = fallbackRun.registered.get('prompt-rewrite');
+	assert.ok(fallbackCmd, 'expected /prompt-rewrite fallback when /rewrite is occupied');
+	const emptyRes = await fallbackCmd.handler({ rawInput: '', agent: { session: { id: 's1' } }, attachments: [], signal: new AbortController().signal });
+	assert.equal(emptyRes.kind, 'error');
+	assert.match(emptyRes.text, /\/prompt-rewrite/);
+
+	const bothTaken = makeCommandCtx({ llm, occupied: ['rewrite', 'prompt-rewrite'] });
+	assert.doesNotThrow(() => plugin.apply(bothTaken.ctx, {}));
+	assert.equal(bothTaken.registered.size, 0);
+});
+
+await test('slash command propagates cancellation to the active model call', async () => {
+	const llm = fakeLlm();
+	let markStarted;
+	const started = new Promise((resolve) => { markStarted = resolve; });
+	llm.prepareCall = async (_config, signal) => new Promise((_resolve, reject) => {
+		signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+		markStarted(signal);
+	});
+	const { ctx, registered } = makeCommandCtx({ llm });
+	plugin.apply(ctx, {});
+	const controller = new AbortController();
+	const pending = registered.get('rewrite').handler({
+		rawInput: ' 列出验收标准。',
+		agent: { session: { id: 's1' } },
+		attachments: [],
+		signal: controller.signal,
+	});
+	const modelSignal = await started;
+	controller.abort();
+	assert.equal(modelSignal.aborted, true);
+	const res = await pending;
+	assert.equal(res.kind, 'error');
 });
 
 /** The enhancement route. */
