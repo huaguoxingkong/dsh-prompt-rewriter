@@ -307,22 +307,32 @@ await test('DSH Go tells the user why the rewrite failed instead of only that it
 	assert.equal(zh.copy, undefined, 'a failed rewrite must not put anything on the clipboard');
 	const en = await handlers.get('rewrite-draft')({ draft }, { locale: 'en' }).result(new AbortController().signal);
 	assert.ok(en.toast.startsWith('Rewrite failed; draft kept: '), `unexpected toast: ${en.toast}`);
-	assert.match(en.toast, /凭据/, 'the cause must survive into the toast');
+	// The English prefix is 26 code points, so the 40-point cap leaves 12 for the
+	// cause: it stays present, but only its first characters fit. The provider
+	// message is Chinese today (describeFailure), so /凭据/ cannot be asserted here.
+	assert.ok([...en.toast].length <= 40, `English toast must stay within 40 code points: ${en.toast}`);
+	assert.ok(en.toast.length > 'Rewrite failed; draft kept: '.length, 'the cause must survive into the toast');
 });
 
-await test('DSH Go bounds a long failure reason in the toast', async () => {
-	// The failure message can be arbitrarily long (a provider error string), but
-	// the toast is one line: the reason is cut to 40 characters.
+await test('DSH Go bounds the WHOLE toast to 40 characters, in both locales', async () => {
+	// The bridge caps the whole toast at 40 code points, prefix included, so a
+	// "reason may be 40" budget produced 52 (zh) and 68 (en) and the tail was cut
+	// off. Both locales must land at or under the cap, with the cause still there.
 	const long = 'x'.repeat(200);
 	const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ throws: new Error(long) }) });
 	plugin.apply(ctx, {});
-	const pending = handlers.get('rewrite-draft')({ draft: '把测试补齐' }, { locale: 'zh' });
-	const { toast } = await pending.result(new AbortController().signal);
-	const prefix = '增强失败，草稿保持不变：';
-	assert.ok(toast.startsWith(prefix), `unexpected toast: ${toast}`);
-	const reason = toast.slice(prefix.length);
-	assert.equal([...reason].length, 40, `the reason must be cut to 40 characters: ${reason}`);
-	assert.ok(!toast.includes('x'.repeat(41)), 'the toast must not carry the whole message');
+	for (const locale of ['zh', 'en']) {
+		const pending = handlers.get('rewrite-draft')({ draft: '把测试补齐' }, { locale });
+		const { toast } = await pending.result(new AbortController().signal);
+		assert.ok([...toast].length <= 40, `${locale}: toast must stay within 40 code points, got ${[...toast].length}: ${toast}`);
+		const prefix = locale === 'zh' ? '增强失败，草稿保持不变：' : 'Rewrite failed; draft kept: ';
+		assert.ok(toast.startsWith(prefix), `${locale}: unexpected toast: ${toast}`);
+		assert.ok(toast.slice(prefix.length).length > 0, `${locale}: the cause must survive into the toast`);
+	}
+	// The Chinese prefix is longer, so its reason budget must be correspondingly
+	// smaller: 11 prefix + 1 separator leaves 28, and 26 + 2 leaves 12.
+	const zhToast = await handlers.get('rewrite-draft')({ draft: '把测试补齐' }, { locale: 'zh' }).result(new AbortController().signal);
+	assert.equal([...zhToast.toast].length, 40, 'a long reason fills the remaining budget exactly');
 });
 
 /** The enhancement route. */

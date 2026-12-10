@@ -1492,11 +1492,12 @@ async function enhance(scope, config, payload, requestSignal, lifetime, windowCa
 // Copy the result instead so a slow rewrite cannot overwrite edits or attachments.
 const DSH_GO_DEFERRED_MS = 60_000;
 const DSH_GO_COPY_CHARS = 8000;
-// The native toast is one line, so it carries a bounded reason instead of the
-// whole failure message: the actionable cause (timeout / no model / auth /
-// internal error) is what the user can act on, and the message itself may be
-// arbitrarily long.
-const DSH_GO_FAILURE_REASON_CHARS = 40;
+// The native toast is one line, and the bridge caps the WHOLE toast at 40 code
+// points — the prefix included. Budgeting the reason alone produced 52 (zh) and
+// 68 (en) character strings, so the bridge cut the actionable tail off and the
+// user was left with a truncated cause. The reason now gets whatever the prefix
+// leaves over.
+const DSH_GO_TOAST_CHARS = 40;
 
 /**
  * Extract the actionable cause from one failure envelope.
@@ -1504,13 +1505,14 @@ const DSH_GO_FAILURE_REASON_CHARS = 40;
  * The failure message is written for the browser half, which renders it
  * verbatim: it repeats "failed" and "the draft is kept" and can be much longer
  * than a toast. Strip the boilerplate the toast already carries, keep the
- * first sentence (the cause), and bound it.
+ * first sentence (the cause), and bound it to `budget`.
  * @param outcome - the failure envelope `{ ok: false, code, message }`.
- * @returns the cause, at most DSH_GO_FAILURE_REASON_CHARS code points.
+ * @param budget - code points the reason may occupy, prefix already deducted.
+ * @returns the cause, at most `budget` code points.
  */
-function nativeFailureReason(outcome) {
+function nativeFailureReason(outcome, budget) {
 	const message = typeof outcome?.message === 'string' ? outcome.message.trim() : '';
-	if (message === '') return '';
+	if (message === '' || budget <= 0) return '';
 	// The message is written for the browser half and may repeat the toast's own
 	// wording ("failed", "the draft is kept"). Keep the first sentence that says
 	// something, then drop the boilerplate the toast already carries.
@@ -1523,7 +1525,7 @@ function nativeFailureReason(outcome) {
 		.replace(/^增强失败\s*[：:]\s*/u, '')
 		.trim();
 	if (cause === '') return '';
-	return [...cause].slice(0, DSH_GO_FAILURE_REASON_CHARS).join('');
+	return [...cause].slice(0, budget).join('');
 }
 
 function nativeRewriteEffects(outcome, draft, zh) {
@@ -1531,10 +1533,14 @@ function nativeRewriteEffects(outcome, draft, zh) {
 	// the failure envelope, and dropping it left the user with no way to tell a
 	// timeout from a missing model or a missing credential.
 	if (outcome.ok !== true) {
-		const reason = nativeFailureReason(outcome);
 		const base = zh ? '增强失败，草稿保持不变' : 'Rewrite failed; draft kept';
+		const separator = zh ? '：' : ': ';
+		// Budget against the whole toast, not the reason: the bridge drops
+		// everything past 40 code points.
+		const budget = DSH_GO_TOAST_CHARS - [...base].length - [...separator].length;
+		const reason = nativeFailureReason(outcome, budget);
 		if (reason === '') return { toast: base };
-		return { toast: `${base}${zh ? '：' : ': '}${reason}` };
+		return { toast: `${base}${separator}${reason}` };
 	}
 	// Match the bridge's text cleanup before checking the copy effect's limit.
 	const text = outcome.text.replace(/\r\n?/gu, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/gu, '').trim();
