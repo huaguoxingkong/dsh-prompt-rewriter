@@ -37,7 +37,7 @@ Turn the half-formed sentence in your composer into a task brief you can actuall
 dsh plugin --profile desktop add dsh-prompt-rewriter
 ```
 
-**Contents**: [Quick start](#quick-start) · [Who it is for](#who-it-is-for) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Settings](#settings) · [Configuration](#configuration) · [How it works](#how-it-works) · [FAQ](#faq)
+**Contents**: [Quick start](#quick-start) · [DSH Go](#dsh-go) · [Who it is for](#who-it-is-for) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Settings](#settings) · [Configuration](#configuration) · [How it works](#how-it-works) · [FAQ](#faq)
 
 ---
 
@@ -58,6 +58,19 @@ Requires DeepSeek Harness (desktop or Web) and `node >= 22`. The settings live u
 - From a Release zip: download it from [Releases](https://github.com/huaguoxingkong/dsh-prompt-rewriter/releases), unzip, then `npm install && dsh plugin --profile web add .`.
 
 ---
+
+## DSH Go
+
+Install on a **DSH Go engine with the native plugin bridge**, such as the app's on-device engine. In the app's terminal, from the extracted or checked-out plugin directory, run:
+
+```sh
+npm install --ignore-scripts
+dsh plugin --profile web add "$PWD"
+```
+
+Keep the installation directory in place. Restart the in-app engine after updating code that is already loaded. Open a chat, type a draft, and tap **Rewrite** above the composer. Allow draft access when prompted. The result is copied to the clipboard: select and replace the original draft by pasting, then send it yourself if you wish. You can keep typing while the rewrite runs; it never edits or sends your draft.
+
+The native action uses the same model, rules and conversation-context preferences as the Web action. It receives only the draft text, not unsent composer attachments. DSH Go supports inserting and copying, but does not expose a replace-draft effect, so the native action uses the clipboard. Results over its 8,000-character Unicode limit are reported, not truncated. The action requires a bridge with deferred effects (0.3.0+) and does not appear on hosts or relays that lack the bridge routes. In-place rewriting and undo on Desktop and Web are unchanged. See [DSH Go host compatibility](https://github.com/ccch1mneyyy/dsh-Go/blob/main/docs/plugins/en/hosts.md).
 
 ## Who it is for
 

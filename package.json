@@ -46,6 +46,17 @@
       ]
     }
   },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "提示词增强", "en": "Prompt Enhance" },
+    "icon": "sparkle",
+    "wants": ["draft"],
+    "contributes": {
+      "composer.actions": [
+        { "id": "rewrite-draft", "label": { "zh": "增强提示词", "en": "Rewrite" }, "icon": "sparkle" }
+      ]
+    }
+  },
   "keywords": [
     "deepseek-harness",
     "dsh",
