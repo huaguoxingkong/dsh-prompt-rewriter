@@ -218,7 +218,10 @@ function install({ catalog, getShortcuts, models } = {}) {
 				},
 		},
 	};
-	if (models !== undefined) remote.models = models;
+	// The inject gate: `ctx.remote.models` must NOT be readable outside
+	// `ctx.inject`. Only the scope handed to the inject callback carries the face,
+	// which is what makes a dev.1-style direct read fail this suite.
+	const injectedRemote = models === undefined ? remote : { ...remote, models };
 	const getRemote = () => remote;
 	const ctx = {
 		inject: ['slots', 'locale'],
@@ -255,7 +258,7 @@ function install({ catalog, getShortcuts, models } = {}) {
 				const value = ctx.get(name);
 				return value !== undefined && value !== null;
 			});
-			if (ok) callback(ctx);
+			if (ok) callback({ ...ctx, remote: injectedRemote });
 			return () => {};
 		},
 		effect: (fn) => { const d = fn(); return () => { if (typeof d === 'function') d(); }; },
@@ -264,7 +267,7 @@ function install({ catalog, getShortcuts, models } = {}) {
 		remote,
 		// The plugin resolves optional services through `ctx.get` at call time.
 		get: (name) => {
-			if (name === 'remote.models') return remote.models;
+			if (name === 'remote.models') return models;
 			if (name !== 'shortcuts') return undefined;
 			return getShortcuts === undefined ? ctx.shortcuts : getShortcuts();
 		},
