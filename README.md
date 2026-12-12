@@ -284,7 +284,7 @@ profile 插件行的 `config` 全部可选。前十一项由设置页托管，�
 
 - 历史消息里的图片不参与改写（有意为之，只读输入框图片）。
 - 非流式替换：改写完成前按钮显示为动画态。
-- 设置页的模型下拉依赖 Host 的 `remote.session.modelCatalog`；该面不可用时会明确提示读取失败，而不是留空。
+- 设置页的模型下拉优先调用 Host 的 `remote.models.catalog()`（DSH 0.2.3-alpha.3 起），旧版 Host 回退 `remote.session.modelCatalog`；两代路径均已验证，目录不可用时会明确提示读取失败，而不是留空。
 - 附件只读当前输入框：历史上传过的附件不参与，单次最多 2 个、每个 5 MiB。
 - WorkBuddy 规则没有逐字保真条款，长草稿会被压缩到约 800 字符上限。
 
@@ -338,7 +338,7 @@ npm pack --dry-run               # 检查发布内容
 
 问题报告与修法建议同样算贡献；每版的致谢写进 [CHANGELOG.md](CHANGELOG.md) 对应条目，这一节收长期名单与早前版本的补记。
 
-- [@Ldlsp](https://github.com/Ldlsp)：报告 #22（DSH 0.3.0-rc.1 上「用哪个模型改写」下拉报「读取模型列表失败」；该接口从 0.2.3-alpha.3 起迁移），给出旧接口调用位置与新接口 remote.models.catalog() 的迁移线索，1.11.1 修复中（待 0.3.0-rc.1 真机复验）。
+- [@Ldlsp](https://github.com/Ldlsp)：报告 #22（DSH 0.3.0-rc.1 上「用哪个模型改写」下拉报「读取模型列表失败」；该接口从 0.2.3-alpha.3 起迁移），给出旧接口调用位置与新接口 remote.models.catalog() 的迁移线索，1.11.1 修复（0.3.0-rc.1 与 0.2.2-rc.5 均已复验）。
 - [@YuvuShine](https://github.com/YuvuShine)：报告 #8（命令块存在时增强按钮消失、结果延迟、命令块被改写），给出复现步骤、根因定位与修法，1.8.4 采纳。
 - [@moyuboy](https://github.com/moyuboy)：报告 #4（同槽位控件把按钮覆盖约 4px），给出根因分析与 4 条修法，1.8.3 采纳。
 - [@xutiannuo](https://github.com/xutiannuo)：报告 #2（OpenCode 渠道返回 400 MissingSessionID），给出 3 行修法，1.7.1 采纳。

@@ -284,7 +284,7 @@ A few design notes:
 
 - Images in earlier messages do not take part (deliberate: only composer images are read).
 - Replacement is not streamed: the button shows an animation until the rewrite completes.
-- The model picker depends on the Host's `remote.session.modelCatalog`; when that surface is unavailable the page says so instead of showing an empty list.
+- The model picker calls the Host's `remote.models.catalog()` first (DSH 0.2.3-alpha.3+), falling back to `remote.session.modelCatalog` on older Hosts; both paths are verified, and an unavailable catalog is reported instead of showing an empty list.
 - Attachments are read only from the current composer: earlier uploads do not take part, and one run reads at most 2 files of 5 MiB each.
 - The WorkBuddy rule has no verbatim-fidelity clause; long drafts are compressed to about 800 characters.
 
@@ -338,7 +338,7 @@ npm pack --dry-run               # inspect the published contents
 
 Issue reports and suggestions count as contributions too; each release credits them in its [CHANGELOG.md](CHANGELOG.md) entry, while this section keeps the long-term list and earlier releases.
 
-- [@Ldlsp](https://github.com/Ldlsp): reported #22 (the “Which model rewrites” picker reported “Failed to load the model list” on DSH 0.3.0-rc.1; the interface has been migrating since 0.2.3-alpha.3), with the old call sites and the remote.models.catalog() migration lead — fix in progress for 1.11.1, pending real-device re-verification on 0.3.0-rc.1.
+- [@Ldlsp](https://github.com/Ldlsp): reported #22 (the “Which model rewrites” picker reported “Failed to load the model list” on DSH 0.3.0-rc.1; the interface has been migrating since 0.2.3-alpha.3), with the old call sites and the remote.models.catalog() migration lead — fixed in 1.11.1 (verified on both 0.3.0-rc.1 and 0.2.2-rc.5).
 - [@YuvuShine](https://github.com/YuvuShine): reported #8 (the enhance button vanished when a command block was present, the result was delayed, and the command block got rewritten), with reproduction steps, the root cause and a fix — adopted in 1.8.4.
 - [@moyuboy](https://github.com/moyuboy): reported #4 (a control in the same slot covered the button by about 4px), with the root cause and four possible fixes — adopted in 1.8.3.
 - [@xutiannuo](https://github.com/xutiannuo): reported #2 (the OpenCode provider returned 400 MissingSessionID), with a three-line fix — adopted in 1.7.1.

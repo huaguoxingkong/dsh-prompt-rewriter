@@ -5,7 +5,7 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
-## [Unreleased]
+## [1.11.1] - 2026-12-12
 
 **中文**
 
@@ -16,7 +16,7 @@
 
 ### 修复
 
-- 设置页「用哪个模型改写」下拉的模型目录读取已接入新版 remote.models.catalog()（0.2.3-alpha.3 起），旧版 Host 回退 remote.session.modelCatalog()：0.2.2 回退路径已验证正常，0.3.0-rc.1 新接口路径待真机复验（@Ldlsp 报告并给出根因，issue #22）。
+- 设置页「用哪个模型改写」下拉的模型目录读取已接入新版 remote.models.catalog()（0.2.3-alpha.3 起），旧版 Host 回退 remote.session.modelCatalog()：0.2.2 回退路径与 0.3.0-rc.1 新接口路径均已验证正常（@Ldlsp 报告并给出根因，issue #22）。
 - 自定义规则因模型只回反问而改用内置规则时，输入框上方现在明确提示「已回退到内置规则」，不再只显示用了哪套规则。
 - 编辑自定义规则时拖动选中文字不再误关弹层：只有点遮罩或按 Esc 才关闭。
 
@@ -29,7 +29,7 @@
 
 ### Fixed
 
-- The "Which model rewrites" picker's catalog read now uses the new remote.models.catalog() API (since 0.2.3-alpha.3), falling back to remote.session.modelCatalog() on older Hosts: the 0.2.2 fallback path is verified, while the 0.3.0-rc.1 new-API path still needs real-device re-verification (issue #22, reported by @Ldlsp with the root cause).
+- The "Which model rewrites" picker's catalog read now uses the new remote.models.catalog() API (since 0.2.3-alpha.3), falling back to remote.session.modelCatalog() on older Hosts: both the 0.2.2 fallback path and the 0.3.0-rc.1 new-API path are verified (issue #22, reported by @Ldlsp with the root cause).
 - When a custom rule falls back to the built-in playbook because the model only asked a question, the composer now says "fell back to the built-in rule" instead of only naming the rule set that ran.
 - Dragging a text selection out of a custom-rule field no longer dismisses the modal: only a backdrop click or Esc closes it.
 
@@ -403,7 +403,8 @@ English
 
 ## 链接
 
-[Unreleased]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.11.1...HEAD
+[1.11.1]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.10.3...v1.11.0
 [1.10.3]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.10.2...v1.10.3
 [1.10.2]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.10.1...v1.10.2
