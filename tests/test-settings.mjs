@@ -2079,7 +2079,7 @@ await test('every button carries a hover and a keyboard focus state, with no lay
 	const css = document.head.children.at(-1).textContent;
 	const classes = [
 		'dsh-pe-customAct', 'dsh-pe-customCopy', 'dsh-pe-customSave', 'dsh-pe-customCancel',
-		'dsh-pe-modalClose', 'dsh-pe-addRule', 'dsh-pe-binding', 'dsh-pe_badge', 'dsh-pe_ruleItem', 'dsh-pe-switch', 'dsh-pe-reset', 'dsh-pe-changelogRow',
+		'dsh-pe-modalClose', 'dsh-pe-addRule', 'dsh-pe-binding', 'dsh-pe_badge', 'dsh-pe_ruleItem', 'dsh-pe-switch', 'dsh-pe-reset', 'dsh-pe-changelogRow', 'dsh-pe-select',
 	];
 	for (const name of classes) {
 		assert.ok(css.includes(`.${name}:hover`), `${name} has a hover rule`);

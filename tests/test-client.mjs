@@ -1425,6 +1425,20 @@ await test('a built-in rule set is named too, so a fallback is visible', async (
 	assert.match(textOf(badge), /state\.status\.workbuddy/u, 'the line names workbuddy instead of claiming a custom rule ran');
 });
 
+await test('a legacy fallback is reported as a fallback, not as a rule the user picked', async () => {
+	// The host retries with the legacy playbook when a custom rule only answers
+	// with a question. Naming "legacy" alone reads as a user choice; the guard
+	// field is what makes the recovery visible.
+	nextResponse = { body: { ok: true, kind: 'enhanced', text: '改好的提示词', ruleSet: 'legacy', guard: 'legacy-fallback', mode: 'plain' } };
+	const helper = makeHelpers();
+	const mounted = mountComponent(composerRegistration(installPlugin()).component, helper.props);
+	findButton(mounted.tree).props.onClick();
+	await sleep(0);
+	const badge = flatten(mounted.rerender().tree).find((node) => node.props?.className === 'dsh-pe_status');
+	assert.ok(badge !== undefined, 'a fallback run must say something');
+	assert.match(textOf(badge), /state\.status\.fallback/u, 'the fallback branch is reported');
+});
+
 await test('the mark returns after a failed run', async () => {
 	// A failure says nothing about whether the NEXT run would use context.
 	nextResponse = { body: { ok: false, message: 'boom' } };

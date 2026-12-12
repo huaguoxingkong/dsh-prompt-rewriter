@@ -360,6 +360,7 @@ window.__ModuleLoader__.load({
 			'border-radius:var(--dsw-radius-sm);border:1px solid var(--dsw-alias-border-l1);',
 			'background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);',
 			'font:inherit;font-size:13px;line-height:20px;outline:none;cursor:pointer}',
+			'.dsh-pe-select:hover:not(:disabled){border-color:var(--dsw-alias-border-selected,currentColor)}',
 			'.dsh-pe-select:focus-visible{border-color:var(--dsw-alias-brand-primary-new-colorprimary-new-color,#4176e6);',
 			'box-shadow:0 0 0 2px var(--dsw-alias-brand-primary-new-colorprimary-new-color,#4176e6)}',
 			'.dsh-pe-select:disabled{opacity:.55;cursor:default}',
@@ -1779,17 +1780,22 @@ window.__ModuleLoader__.load({
 						// the response the Host already sends — no second model call, and no
 						// guessing from the rewritten text.
 						const usedRuleSet = typeof payload?.ruleSet === 'string' ? payload.ruleSet : '';
-						const statusText = payload?.kind === 'unchanged'
-							? t('state.status.unchanged')
-							: usedRuleSet.startsWith(CUSTOM_RULE_PREFIX)
-								? (typeof payload?.ruleName === 'string' && payload.ruleName !== ''
-									? t('state.status.custom', { name: payload.ruleName })
-									: t('state.status.customPlain'))
-								: usedRuleSet === 'workbuddy'
-									? t('state.status.workbuddy')
-									: usedRuleSet === 'intent-first'
-										? t('state.status.intentFirst')
-										: usedRuleSet === 'legacy' ? t('state.status.legacy') : null;
+						// A retry that had to fall back to the legacy playbook must say so:
+						// naming the built-in rule alone reads as "you picked it", not
+						// "your rule asked a question and the plugin recovered".
+						const statusText = payload?.guard === 'legacy-fallback'
+							? t('state.status.fallback')
+							: payload?.kind === 'unchanged'
+								? t('state.status.unchanged')
+								: usedRuleSet.startsWith(CUSTOM_RULE_PREFIX)
+									? (typeof payload?.ruleName === 'string' && payload.ruleName !== ''
+										? t('state.status.custom', { name: payload.ruleName })
+										: t('state.status.customPlain'))
+									: usedRuleSet === 'workbuddy'
+										? t('state.status.workbuddy')
+										: usedRuleSet === 'intent-first'
+											? t('state.status.intentFirst')
+											: usedRuleSet === 'legacy' ? t('state.status.legacy') : null;
 						taskStore.patch(sessionId, {
 							contextAware: payload?.mode === 'context',
 							announce: skippedEvidence > 0 ? t('state.evidenceSkipped', { count: skippedEvidence }) : (payload?.kind === 'unchanged' ? t('state.unchanged') : null),
@@ -3992,6 +3998,7 @@ window.__ModuleLoader__.load({
 								'state.noRewrite': '这次没有改写',
 								'state.unchanged': '模型认为无需改动，草稿保持原样。',
 								'state.status.unchanged': '模型判定无需改动（UNCHANGED）',
+								'state.status.fallback': '模型只回了反问，已回退到内置规则',
 								'state.status.custom': '已按自定义规则「{name}」改写',
 								'state.status.customPlain': '已按自定义规则改写',
 								'state.status.workbuddy': '已用内置规则 workbuddy',
@@ -4150,6 +4157,7 @@ window.__ModuleLoader__.load({
 								'state.noRewrite': 'Nothing was rewritten this time.',
 								'state.unchanged': 'The model saw nothing to change; your draft was left as it is.',
 								'state.status.unchanged': 'The model saw nothing to change (UNCHANGED)',
+								'state.status.fallback': 'The model only asked a question; fell back to the built-in rule',
 								'state.status.custom': 'Rewritten with your rule "{name}"',
 								'state.status.customPlain': 'Rewritten with your custom rule',
 								'state.status.workbuddy': 'Rewritten with the built-in rule workbuddy',

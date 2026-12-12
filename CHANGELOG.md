@@ -11,13 +11,15 @@
 
 ### 修复
 
-- 设置页「用哪个模型改写」下拉不再在 DSH 0.2.3-alpha.3+ 上报「读取模型列表失败」：优先调用新版 remote.models.catalog()，旧版 Host 回退 remote.session.modelCatalog()，两代接口都能列出模型（@Ldlsp 报告并给出根因，issue #22）。
+- 设置页「用哪个模型改写」下拉不再在 DSH 0.3.0-rc.1 上报「读取模型列表失败」（该接口从 0.2.3-alpha.3 起迁移）：优先调用新版 remote.models.catalog()，旧版 Host 回退 remote.session.modelCatalog()，两代接口都能列出模型（@Ldlsp 报告并给出根因，issue #22）。
+- 自定义规则因模型只回反问而改用内置规则时，输入框上方现在明确提示「已回退到内置规则」，不再只显示用了哪套规则。
 
 **English**
 
 ### Fixed
 
-- The "Which model rewrites" picker no longer reports "Failed to load the model list" on DSH 0.2.3-alpha.3+: it calls the new remote.models.catalog() first and falls back to remote.session.modelCatalog() on older Hosts, so both generations list models (issue #22, reported by @Ldlsp with the root cause).
+- The "Which model rewrites" picker no longer reports "Failed to load the model list" on DSH 0.3.0-rc.1 (the interface has been migrating since 0.2.3-alpha.3): it calls the new remote.models.catalog() first and falls back to remote.session.modelCatalog() on older Hosts, so both generations list models (issue #22, reported by @Ldlsp with the root cause).
+- When a custom rule falls back to the built-in playbook because the model only asked a question, the composer now says "fell back to the built-in rule" instead of only naming the rule set that ran.
 
 ## [1.11.0] - 2026-12-10
 
