@@ -2829,9 +2829,9 @@ window.__ModuleLoader__.load({
 		 */
 		/**
 		 * @param props.t - localized translator.
-		 * @param props.getRemote - thunk returning the injected `remote.session` face.
+		 * @param props.getCatalog - thunk returning a loader for the Host model catalog.
 		 */
-		function SettingsSection({ t, getRemote, getShortcuts }) {
+		function SettingsSection({ t, getCatalog, getShortcuts }) {
 			const [values, setValues] = useState(null);
 			// `{ version, url }` reported by the Host from the package manifest. Never
 			// hard-coded here: a release only bumps package.json.
@@ -2906,10 +2906,13 @@ window.__ModuleLoader__.load({
 				// no-op in React 18, which is the weaker failure of the two.
 				(async () => {
 					try {
-						// `getRemote` yields the injected `remote.session` face itself.
-						const sessionRemote = typeof getRemote === 'function' ? getRemote() : getRemote;
-						if (sessionRemote === undefined || sessionRemote === null) throw new Error('no remote face');
-						const response = await sessionRemote.modelCatalog?.();
+						// `getCatalog` resolves the catalog loader lazily. DSH 0.2.3-alpha.3
+						// moved the operation to `remote.models.catalog()`; older Hosts only
+						// expose `remote.session.modelCatalog()`. The loader picks whichever
+						// face this Host has, so both generations work.
+						const loadCatalog = typeof getCatalog === 'function' ? getCatalog() : getCatalog;
+						if (typeof loadCatalog !== 'function') throw new Error('no catalog face');
+						const response = await loadCatalog();
 						if (response?.ok !== true) throw new Error(response?.error?.message ?? 'catalog unavailable');
 						const groups = (response.value?.groups ?? []).map((group) => ({
 							id: group.id,
@@ -3937,18 +3940,21 @@ window.__ModuleLoader__.load({
 
 		return {
 			name: 'dsh-prompt-rewriter',
-			// `remote` and its sub-faces are Cordis services that MUST be injected.
-			// The shipped settings page declares exactly this shape
-			// (slots, locale, remote, remote.session, ...). Without `remote.session`
-			// the ctx proxy throws when the section reads it, which is what produced
-			// "读取模型列表失败" in the picker.
+			// `remote` and `remote.session` are Cordis services that MUST be injected:
+			// older Hosts route the model catalog through `remote.session`, and the
+			// ctx proxy throws when the section reads an uninjected face.
+			//
+			// `remote.models` is deliberately NOT in this list. It only exists from
+			// DSH 0.2.3-alpha.3 on, where the catalog moved to `remote.models.catalog()`;
+			// requiring it would keep the whole plugin dormant on 0.2.2. The settings
+			// section resolves both faces lazily and uses whichever one this Host has.
 			// `shortcuts` is the host service that owns command registration, conflict
 			// detection and the user's binding overrides. Registering through it — instead
 			// of adding our own keydown listener — is what makes a custom binding persist
 			// across restarts and collide visibly with a host command.
 			//
-			// It is deliberately NOT in this list. Cordis activates a plugin only when
-			// every injected service exists, so listing it made a missing keyboard
+			// It is deliberately NOT in this list either. Cordis activates a plugin only
+			// when every injected service exists, so listing it made a missing keyboard
 			// bridge fatal: the whole plugin stayed dormant and the composer button
 			// vanished along with the shortcut row. The host builds that service
 			// conditionally (`window.dshDesktop.keyboard`), and a third-party shortcut
@@ -4330,14 +4336,26 @@ window.__ModuleLoader__.load({
 				// sections and before the market/sync entries, so it reads as a
 				// first-class plugin page rather than an appendix.
 				const t = ctx.locale.bind(NS);
-				// The model catalog lives on the injected `remote.session` face. Reading it
-				// through a getter keeps the component from touching the service during
-				// module evaluation, which is when the fiber may still be starting.
-				const getSessionRemote = () => ctx.remote.session;
+				// The model catalog moved from `remote.session.modelCatalog()` to
+				// `remote.models.catalog()` in DSH 0.2.3-alpha.3. Prefer the new face and
+				// fall back to the old one so both Host generations work. Resolve lazily
+				// and defensively: the client ctx proxy throws for a missing face, and a
+				// Host without `remote.models` must not take the settings section down.
+				const getCatalog = () => {
+					try {
+						const models = ctx.remote.models;
+						if (models && typeof models.catalog === 'function') return () => models.catalog();
+					} catch {}
+					try {
+						const session = ctx.remote.session;
+						if (session && typeof session.modelCatalog === 'function') return () => session.modelCatalog();
+					} catch {}
+					return null;
+				};
 				// The registered component is the section itself, bound to this context.
 				// Keeping ONE stable component identity (no per-render wrapper) means the
 				// owner mounts a stable type and the section owns its own hook slots.
-				const Section = (props) => h(SettingsSection, { ...props, t, getRemote: getSessionRemote, getShortcuts });
+				const Section = (props) => h(SettingsSection, { ...props, t, getCatalog, getShortcuts });
 				ctx.slots.inject('settings.section', () =>
 					ctx.slots.register(
 						{ name: 'settings.section', id: 'prompt-enhance', order: 50, label: () => t('nav'), locale: NS },

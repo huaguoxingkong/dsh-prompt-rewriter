@@ -201,7 +201,7 @@ let shortcutEdit = () => ({ status: 'saved' });
 const shortcutWrites = [];
 const registeredCommands = [];
 
-function install({ catalog, getShortcuts } = {}) {
+function install({ catalog, getShortcuts, models } = {}) {
 	const registrations = [];
 	// The picker reads the SAME catalog the composer selector uses.
 	const remote = {
@@ -218,6 +218,7 @@ function install({ catalog, getShortcuts } = {}) {
 				},
 		},
 	};
+	if (models !== undefined) remote.models = models;
 	const getRemote = () => remote;
 	const ctx = {
 		inject: ['slots', 'locale'],
@@ -349,6 +350,41 @@ await test('the picker lists only owned models, grouped by provider', async () =
 	const options = flatten(select).filter((n) => n.type === 'option' && n.props.value !== '');
 	assert.deepEqual(options.map((o) => o.props.value), ['deepseek-account\u0000deepseek-v4', 'qiniu\u0000conatus-free']);
 	assert.deepEqual(options.map((o) => o.children?.[0]), ['DeepSeek V4', 'conatus-free']);
+});
+
+await test('the picker uses remote.models.catalog on DSH 0.2.3+', async () => {
+	// DSH 0.2.3-alpha.3 moved the catalog from remote.session.modelCatalog() to
+	// remote.models.catalog(). The old face stays mocked but must not be the one
+	// read: making it throw proves the new face is what the picker calls.
+	stored = { enhanceProvider: '', enhanceModel: '', useCustomModel: true, referenceImages: false, referenceContext: true };
+	const settings = settingsOf(
+		install({
+			catalog: async () => {
+				throw new Error('old session face must not be read');
+			},
+			models: {
+				catalog: async () => ({
+					ok: true,
+					value: {
+						groups: [
+							{ id: 'deepseek-account', name: 'DeepSeek Official', models: [{ id: 'deepseek-v4', name: 'DeepSeek V4' }] },
+						],
+					},
+				}),
+			},
+		}),
+	);
+	let tree = mount(settings.component, { t });
+	await sleep(0);
+	tree = render(settings.component, { t });
+
+	const select = flatten(tree).find((n) => n.props?.className === 'dsh-pe-select');
+	assert.ok(select, 'the picker must render through the new face');
+	const groups = flatten(select).filter((n) => n.type === 'optgroup');
+	assert.deepEqual(groups.map((g) => g.props.label), ['DeepSeek Official']);
+	const options = flatten(select).filter((n) => n.type === 'option' && n.props.value !== '');
+	assert.deepEqual(options.map((o) => o.props.value), ['deepseek-account\u0000deepseek-v4']);
+	assert.ok(!flatten(tree).some((n) => n.props?.className === 'dsh-pe-settingsError'), 'no error row on the new face');
 });
 
 await test('the picker is disabled while the custom-model switch is off', async () => {
