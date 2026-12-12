@@ -65,6 +65,25 @@ const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest(
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
 const log = (line) => console.log(`[install] ${line}`)
 
+/**
+ * The installer owns `dsh-prompt-rewriter-live` and deletes anything inside it
+ * that the package does not ship. A junction/symlink there would make that
+ * deletion run against a directory the installer does not own — on 2026-12-12 a
+ * live junction pointed at the source checkout and the sync removed its `.git`.
+ * Refuse instead of following the link.
+ */
+function refuseLinkedLive() {
+  if (!existsSync(live)) return
+  if (!lstatSync(live).isSymbolicLink()) return
+  let target = '(unresolvable)'
+  try { target = realpathSync(live) } catch {}
+  throw new Error(
+    `${LIVE_NAME} is a link to ${target}, not a real directory. ` +
+    `Refusing to install: syncing would delete files outside the profile. ` +
+    `Remove the link first (cmd /c rmdir "${live}") and re-run.`,
+  )
+}
+
 function stamp() {
   return new Date().toISOString().replace(/[:.]/gu, '-')
 }
@@ -312,6 +331,7 @@ async function status() {
 }
 
 function rollback(version) {
+  refuseLinkedLive()
   const source = join(profile, `${PLUGIN_NAME}-${version}`)
   if (!existsSync(join(source, 'client.js'))) {
     const available = readdirSync(profile)
@@ -347,6 +367,7 @@ function install(tgz) {
     log(`tarball missing: ${tgzPath}`)
     return 1
   }
+  refuseLinkedLive()
   const tmp = mkdtempSync(join(tmpdir(), 'dsh-pe-install-'))
   try {
     execFileSync('tar', ['-xzf', tgzPath, '-C', tmp], { stdio: 'pipe' })
@@ -415,5 +436,18 @@ function install(tgz) {
 }
 
 if (args.status) process.exit(await status())
-else if (typeof args.rollback === 'string') process.exit(rollback(args.rollback))
-else process.exit(install(args.tgz))
+else if (typeof args.rollback === 'string') {
+  try {
+    process.exit(rollback(args.rollback))
+  } catch (error) {
+    log(error?.message ?? String(error))
+    process.exit(1)
+  }
+} else {
+  try {
+    process.exit(install(args.tgz))
+  } catch (error) {
+    log(error?.message ?? String(error))
+    process.exit(1)
+  }
+}
