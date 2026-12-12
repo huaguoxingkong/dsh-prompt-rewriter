@@ -3976,6 +3976,15 @@ window.__ModuleLoader__.load({
 				// `ctx.inject` block below publishes the real face into this cell.
 				let liveShortcuts;
 				const getShortcuts = () => liveShortcuts;
+				// `remote.models` only exists from DSH 0.2.3-alpha.3 on, and it is a
+				// Cordis service: reading it off `ctx.remote` without the inject gate
+				// throws on 0.3.x. `ctx.inject` waits for it without keeping the whole
+				// plugin dormant when the face is absent (0.2.2).
+				let liveModels;
+				ctx.inject(['remote.models'], (scope) => {
+					liveModels = scope.remote?.models ?? null;
+					return () => { liveModels = null; };
+				});
 				ctx.effect(installStyles, 'dsh-prompt-rewriter: styles');
 				ctx.effect(
 					() =>
@@ -4350,10 +4359,10 @@ window.__ModuleLoader__.load({
 				// and defensively: the client ctx proxy throws for a missing face, and a
 				// Host without `remote.models` must not take the settings section down.
 				const getCatalog = () => {
-					try {
-						const models = ctx.remote.models;
-						if (models && typeof models.catalog === 'function') return () => models.catalog();
-					} catch {}
+					const models = liveModels ?? (() => {
+						try { return ctx.remote.models; } catch { return undefined; }
+					})();
+					if (models && typeof models.catalog === 'function') return () => models.catalog();
 					try {
 						const session = ctx.remote.session;
 						if (session && typeof session.modelCatalog === 'function') return () => session.modelCatalog();

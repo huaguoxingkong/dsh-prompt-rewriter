@@ -264,6 +264,7 @@ function install({ catalog, getShortcuts, models } = {}) {
 		remote,
 		// The plugin resolves optional services through `ctx.get` at call time.
 		get: (name) => {
+			if (name === 'remote.models') return remote.models;
 			if (name !== 'shortcuts') return undefined;
 			return getShortcuts === undefined ? ctx.shortcuts : getShortcuts();
 		},
