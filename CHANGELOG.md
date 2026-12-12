@@ -35,7 +35,7 @@
 - DSH Go gained a native Rewrite action above the composer: it uses the existing enhancement settings and copies the result, leaving the draft untouched and never sending it.
 - Added the /rewrite slash command (falling back to /prompt-rewrite if occupied): rewrites a prompt draft on Desktop and Web using existing settings without sending a message; not yet verified on Remote or DSH Go.
 
-## [1.10.3] - 2026-12-10
+## [1.10.3] - 2026-12-09
 
 **中文**
 
@@ -389,7 +389,12 @@ English
 
 ## 链接
 
-[Unreleased]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.10.3...v1.11.0
+[1.10.3]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.10.2...v1.10.3
+[1.10.2]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.10.1...v1.10.2
+[1.10.1]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.10.0...v1.10.1
+[1.10.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.8.4...v1.9.0
 [1.8.4]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.8.3...v1.8.4
 [1.8.3]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.7.1...v1.8.3
