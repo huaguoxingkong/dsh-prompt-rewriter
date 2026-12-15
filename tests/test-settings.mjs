@@ -315,26 +315,28 @@ await test('the page renders every option once settings load', async () => {
 	tree = render(settings.component, { t });
 
 	const rows = flatten(tree).filter((n) => n.props?.['data-row'] !== undefined);
-	assert.deepEqual(rows.map((r) => r.props['data-row']), ['model', 'ruleSet', 'context', 'images', 'files', 'shortcut', 'ruleShortcut']);
+	assert.deepEqual(rows.map((r) => r.props['data-row']), ['model', 'ruleSet', 'context', 'images', 'files', 'shortcut', 'ruleShortcut', 'predictEnabled', 'predictModel']);
 
 	const titles = flatten(tree).filter((n) => n.props?.className === 'dsh-pe-settingsTitle');
-	assert.equal(titles.length, 7, 'each row needs a title');
+	assert.equal(titles.length, 9, 'each row needs a title');
 
 	const hints = flatten(tree).filter((n) => n.props?.className === 'dsh-pe-settingsHint');
-	assert.equal(hints.length, 7, 'each row needs an explanatory sentence');
+	assert.equal(hints.length, 9, 'each row needs an explanatory sentence');
 	for (const hint of hints) {
 		assert.ok(typeof hint.children?.[0] === 'string' && hint.children[0].length > 0, 'hint text must not be empty');
 	}
 
-	// Six toggles plus the rule-set select: the select is a row, not a switch.
+	// Eight toggles plus the rule-set select: the select is a row, not a switch.
 	const switches = flatten(tree).filter((n) => n.props?.role === 'switch');
-	assert.equal(switches.length, 6, 'six toggles: model, context, images, files, shortcut, rule shortcut');
+	assert.equal(switches.length, 8, 'eight toggles: model, context, images, files, shortcut, rule shortcut, predict enabled, predict model');
 	assert.equal(switches[0].props['aria-checked'], 'false', 'custom model is off by default');
 	assert.equal(switches[1].props['aria-checked'], 'true', 'context is on by default');
 	assert.equal(switches[2].props['aria-checked'], 'true', 'images is on by default');
 	assert.equal(switches[3].props['aria-checked'], 'true', 'file content is on by default');
 	assert.equal(switches[4].props['aria-checked'], 'true', 'the keyboard shortcut is on by default');
 	assert.equal(switches[5].props['aria-checked'], 'true', 'the rule-set key has its own switch, on by default');
+	assert.equal(switches[6].props['aria-checked'], 'false', 'prompt predictions are opt-in (off by default)');
+	assert.equal(switches[7].props['aria-checked'], 'false', 'custom prediction model is off by default');
 });
 
 await test('the picker lists only owned models, grouped by provider', async () => {
@@ -727,7 +729,7 @@ await test('every settings row carries a plain-language title', async () => {
 	// Assert on structure and locale KEYS, not on literal copy: hard-coding the wording
 	// here made the test a second place every copy change had to be mirrored.
 	const source = fs.readFileSync(path.join(here, '..', 'client.js'), 'utf8');
-	for (const key of ['settings.model.title', 'settings.rules.title', 'settings.context.title', 'settings.images.title', 'settings.files.title', 'settings.shortcut.title', 'settings.ruleShortcut.title',
+	for (const key of ['settings.model.title', 'settings.rules.title', 'settings.context.title', 'settings.images.title', 'settings.files.title', 'settings.shortcut.title', 'settings.ruleShortcut.title', 'settings.predict.title', 'settings.predictModel.title',
 		// Copy that names the playbooks: short by construction, because it sits in
 		// a 220px select or a one-line disclosure.
 		'settings.rules.legacy', 'settings.rules.intentFirst', 'settings.rules.workbuddy', 'settings.rules.compare',
@@ -750,7 +752,7 @@ await test('every settings row carries a plain-language title', async () => {
 	await sleep(0);
 	tree = render(settings.component, { t });
 	const titles = flatten(tree).filter((n) => n.props?.className === 'dsh-pe-settingsTitle');
-	assert.equal(titles.length, 7);
+	assert.equal(titles.length, 9);
 });
 
 // --- version line and project link -----------------------------------------
@@ -1814,7 +1816,7 @@ await test('the custom-rule entry is visible in the rule row and outside the col
 	// No new card and no new row beyond the rule-set key: the page still reads as the
 	// same list, with the second keyboard row sitting under the first.
 	const rows = nodes.filter((n) => n.props?.['data-row'] !== undefined);
-	assert.deepEqual(rows.map((r) => r.props['data-row']), ['model', 'ruleSet', 'context', 'images', 'files', 'shortcut', 'ruleShortcut']);
+	assert.deepEqual(rows.map((r) => r.props['data-row']), ['model', 'ruleSet', 'context', 'images', 'files', 'shortcut', 'ruleShortcut', 'predictEnabled', 'predictModel']);
 	assert.equal(flatten(rowNode).filter((n) => n.props?.className === 'dsh-pe-addRuleBadge').length, 0, 'no badge while there are zero rules');
 });
 
@@ -2253,6 +2255,66 @@ await test('closing the modal disarms a pending delete', async () => {
 	assert.equal(flatten(tree).filter((n) => n.children?.[0] === 'settings.rules.custom.deleteConfirm').length, 0, 'the reopened modal shows the plain 删除 again');
 	assert.equal(flatten(tree).filter((n) => n.children?.[0] === 'settings.rules.custom.delete').length, 1, 'one unarmed delete button per rule');
 	assert.equal(requests.filter((entry) => entry.init?.method === 'POST').length, 0, 'disarming writes nothing');
+});
+
+await test('prediction switches and model picker persist independently without disturbing rewrite model', async () => {
+	stored = {
+		enhanceProvider: 'deepseek-account',
+		enhanceModel: 'deepseek-v4',
+		useCustomModel: false,
+		predictEnabled: true,
+		predictUseCustomModel: false,
+		predictProvider: '',
+		predictModel: '',
+	};
+	requests = [];
+	const settings = settingsOf(install());
+	mount(settings.component, { t });
+	await sleep(0);
+	let tree = render(settings.component, { t });
+
+	const predictRow = flatten(tree).find((n) => n.props?.['data-row'] === 'predictEnabled');
+	const predictToggle = flatten(predictRow).find((n) => n.props?.role === 'switch');
+	predictToggle.props.onClick();
+	await sleep(0);
+	tree = render(settings.component, { t });
+
+	const modelRow = flatten(tree).find((n) => n.props?.['data-row'] === 'predictModel');
+	const modelToggle = flatten(modelRow).find((n) => n.props?.role === 'switch');
+	const modelSelectBefore = flatten(modelRow).find((n) => n.type === 'select');
+	assert.equal(modelSelectBefore.props.disabled, true, 'prediction picker starts disabled while switch is off');
+
+	modelToggle.props.onClick();
+	await sleep(0);
+	tree = render(settings.component, { t });
+	const modelSelectAfter = flatten(flatten(tree).find((n) => n.props?.['data-row'] === 'predictModel')).find((n) => n.type === 'select');
+	assert.equal(modelSelectAfter.props.disabled, false, 'prediction picker enables once switch is on');
+
+	modelSelectAfter.props.onChange({ target: { value: 'qiniu\u0000conatus-free' } });
+	await sleep(0);
+
+	const posts = requests.filter((entry) => entry.init?.method === 'POST').map((entry) => JSON.parse(entry.init.body));
+	assert.deepEqual(posts[0], { predictEnabled: false });
+	assert.deepEqual(posts[1], { predictUseCustomModel: true });
+	assert.deepEqual(posts[2], { predictProvider: 'qiniu', predictModel: 'conatus-free' });
+});
+
+await test('prediction row explains that predictions pause when referenceContext is off', async () => {
+	stored = {
+		referenceContext: false,
+		predictEnabled: true,
+		predictUseCustomModel: false,
+		predictProvider: '',
+		predictModel: '',
+	};
+	requests = [];
+	const settings = settingsOf(install());
+	mount(settings.component, { t });
+	await sleep(0);
+	const tree = render(settings.component, { t });
+	const predictRow = flatten(tree).find((n) => n.props?.['data-row'] === 'predictEnabled');
+	const hint = flatten(predictRow).find((n) => n.props?.className === 'dsh-pe-settingsHint');
+	assert.equal(hint.children?.[0], 'settings.predict.contextOff');
 });
 
 console.log(failures === 0 ? '\nALL SETTINGS TESTS PASSED' : `\n${failures} SETTINGS TEST(S) FAILED`);

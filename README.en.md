@@ -30,6 +30,7 @@ Turn the half-formed sentence in your composer into a task brief you can actuall
 </p>
 
 - **One-click, in place**: the whale-tail button at the right of the composer fills in the goal, the format and the boundaries, then puts the result back in the composer.
+- **Codex-style prompt predictions**: after each assistant reply, ghosts your likely next prompt inside the empty composer — `Tab` to insert without sending, `Esc` to dismiss, `↻` / `Alt+↓` for another.
 - **Three ways into the rule menu**: the button badge, a right-click on the button, or `Ctrl+J` — all open the same switcher.
 - **Undoable, with controls for context**: the button turns into an undo arrow when done; conversation, images and attachments each have their own switch.
 
@@ -117,6 +118,11 @@ The rule set can be switched (Legacy / Intent-first / WorkBuddy) without changin
 - **You can switch away while it runs**: the task keeps running in the background and writes the result back when you return; two sessions can each run one independently.
 - **With attachments or links in the composer**: attachments and links count as “what you already said”; the rewrite only touches the sentence next to them, and the references and link chips stay intact.
 - **Slash command**: run `/rewrite <draft>` (or `/prompt-rewrite` if another plugin owns `/rewrite`) on Desktop or Web to rewrite a draft using your current model, rule set, context, and attachment settings without sending a message to the agent. Verified on Desktop and Web; not yet verified on DS Harness Remote or DSH Go.
+- **Prompt predictions (Codex-style, off by default)**: once enabled under `Settings → Prompt Enhance → Prompt predictions`, after the assistant finishes a turn and the composer is empty, the plugin reads recent conversation text (up to 12 messages / 4,000 tokens; never images or attachments; paused automatically when "Read the earlier conversation" is off) and ghosts a predicted next message right inside the composer:
+  - Press `Tab` to insert it as an editable draft (never sends automatically, undoable via `Ctrl+Z`, and ready for the whale-tail rewriter if you want to expand it further);
+  - Press `Esc` to dismiss it for that turn; typing hides it immediately, and clearing the draft restores the cached turn prediction without re-calling the model;
+  - Click `↻` or press `Alt+↓` to request a different candidate while avoiding previously shown ones;
+  - Shortcuts are scoped strictly to the focused composer of the active session and respect CJK IME composition as well as open `/` command, `@` mention, or rule menus. Toggle or pin a dedicated fast model under `Settings → Prompt Enhance → Prompt predictions`.
 
 ---
 
@@ -188,7 +194,7 @@ Under `Settings → Prompt Enhance → Shortcuts` you can change the combination
   <sub>Figure 6: the settings page — rules, references and shortcuts</sub>
 </p>
 
-The entry is `Settings → Prompt Enhance`. Six switches and two pickers (model, rule set); the rule-set picker also holds the “Custom rules” entry — **it only affects this button, never normal sending**.
+The entry is `Settings → Prompt Enhance`. Eight switches and three pickers (rewrite model, rule set, prediction model); the rule-set picker also holds the “Custom rules” entry — **it only affects this plugin, never normal sending**.
 
 | Option | Default | What turning it on does |
 |---|---|---|
@@ -199,6 +205,8 @@ The entry is `Settings → Prompt Enhance`. Six switches and two pickers (model,
 | Read attachment content | **On** | On: up to 2 non-image attachments, 5 MiB each, text files send a 6000-character preview. Off: only up to 8 file names. |
 | Enhance shortcut | **On** | Enables the keyboard shortcut; on by default, can be turned off or rebound here. |
 | Rule-set shortcut | **On** | Press `Ctrl+J` to switch rule sets; turning it off keeps the combination and turning it back on restores it. |
+| Show prompt predictions | Off | Off (default): no prediction requests are sent. On: after each assistant reply, reads recent conversation text (up to 12 messages / 4,000 tokens; never images or attachments) to ghost the predicted next prompt in the empty composer; `Tab` inserts without sending. Pauses automatically while “Read the earlier conversation” is off. |
+| Which model predicts | Off | Off: follow the current conversation's model. On: always use the selected model for predictions (a fast lightweight model is recommended). |
 
 **The three rule sets**
 
@@ -234,7 +242,7 @@ Send the meta prompt to your own AI; it will generate a rule set for your habits
 
 ## Configuration
 
-Every key under the plugin's profile entry is optional. The first eleven are managed by the settings page; the last seven are operational caps and are not exposed in the UI:
+Every key under the plugin's profile entry is optional. The first fifteen are managed by the settings page; the last thirteen are operational caps and are not exposed in the UI:
 
 ```yaml
 - id: dsh-prompt-rewriter
@@ -252,6 +260,10 @@ Every key under the plugin's profile entry is optional. The first eleven are man
     shortcutEnabled: true      # master switch for the enhance shortcut (on by default)
     ruleShortcut: "Ctrl+J"     # rule-set shortcut (empty = unbound)
     ruleShortcutEnabled: true  # separate switch for the rule-set shortcut (on by default)
+    predictEnabled: false      # Codex-style composer predictions (off by default; requires referenceContext)
+    predictUseCustomModel: false # pin predictProvider/predictModel
+    predictProvider: ""        # empty = follow the session model
+    predictModel: ""
 
     # operational caps (not shown in the settings page)
     maxDraftChars: 8000        # draft length cap
@@ -261,15 +273,21 @@ Every key under the plugin's profile entry is optional. The first eleven are man
     historyTokenBudget: 6000   # token budget for injected history
     historyMaxMessages: 24     # how many history messages at most
     historyMessageChars: 4000  # character cap per history message
+    predictMaxChars: 400       # prediction length cap
+    predictMaxOutputTokens: 320 # prediction output token budget
+    predictTimeoutMs: 25000    # prediction timeout (ms)
+    predictHistoryTokenBudget: 4000 # token budget for prediction context
+    predictHistoryMaxMessages: 12   # max recent messages for prediction
+    predictHistoryMessageChars: 2400 # char cap per prediction history message
 ```
 
 ---
 
 ## How it works
 
-- **Host (`index.js`)**: registers `POST /api/prompt-enhance` (rewrite) and `GET/POST /api/prompt-enhance/settings` (settings) through `ctx.connection.fetch`, inheriting Harness auth and origin checks.
-- **Host request path**: reads the session projection for the current model, picks `legacy-rules.mjs` / `intent-first-rules.mjs` / `workbuddy-rules.mjs` by rule set, turns composer attachments into references, then generates through `ctx.llm`.
-- **Client (`client.js`)**: renders the button in `conversation.input.right` and the settings page in `settings.section`, and replaces the draft through `inputActions.insertText`.
+- **Host (`index.js`)**: registers `POST /api/prompt-enhance` (rewrite), `POST /api/prompt-enhance/predict` (next-prompt prediction), and `GET/POST /api/prompt-enhance/settings` (settings) through `ctx.connection.fetch`, inheriting Harness auth and origin checks.
+- **Host request path**: reads the session projection for the current model, selects `legacy-rules.mjs` / `intent-first-rules.mjs` / `workbuddy-rules.mjs` for rewriting or `prediction-rules.mjs` for predictions (with per-turn caching, `SKIP` filtering, and reasoning-effort fallback), then generates through `ctx.llm`.
+- **Client (`client.js`)**: renders the rewrite button in `conversation.input.right`, mounts the view-only ghost-text prediction controller in `conversation.composer.dock` (overlaying `[data-composer-input]` without mutating Lexical until `Tab` calls `inputActions.insertText`), and renders the settings page in `settings.section`.
 
 A few design notes:
 

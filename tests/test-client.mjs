@@ -510,7 +510,7 @@ function installPlugin({ root, rootThrows = false } = {}) {
 		slots: {
 			inject(key, cb) {
 				assert.ok(
-					key === 'conversation.input.right' || key === 'settings.section',
+					key === 'conversation.input.right' || key === 'conversation.composer.dock' || key === 'settings.section',
 					`unexpected slot ${key}`,
 				);
 				const dispose = cb();
@@ -573,6 +573,13 @@ function settingsRegistration(registrations) {
 	return found;
 }
 
+/** The composer prediction dock registration. */
+function predictionRegistration(registrations) {
+	const found = registrations.find((entry) => entry.options.name === 'conversation.composer.dock');
+	assert.ok(found, 'expected the prediction dock control');
+	return found;
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let failures = 0;
@@ -588,12 +595,18 @@ async function test(name, fn) {
 
 await test('registers exactly one control in conversation.input.right', async () => {
 	const registrations = installPlugin();
-	assert.equal(registrations.length, 2);
-	assert.equal(registrations[0].options.name, 'conversation.input.right');
-	assert.equal(registrations[0].options.id, 'prompt-enhance');
-	assert.equal(registrations[0].options.order, 50);
-	assert.equal(registrations[0].options.locale, 'prompt-enhance');
-	assert.equal(typeof registrations[0].component, 'function');
+	assert.equal(registrations.length, 3);
+	const right = composerRegistration(registrations);
+	assert.equal(right.options.name, 'conversation.input.right');
+	assert.equal(right.options.id, 'prompt-enhance');
+	assert.equal(right.options.order, 50);
+	assert.equal(right.options.locale, 'prompt-enhance');
+	assert.equal(typeof right.component, 'function');
+	const predict = predictionRegistration(registrations);
+	assert.equal(predict.options.id, 'prompt-predict');
+	assert.equal(predict.options.order, 20);
+	assert.equal(predict.options.locale, 'prompt-enhance');
+	assert.equal(typeof predict.component, 'function');
 });
 
 await test('renders nothing while the draft is empty', async () => {
@@ -2766,6 +2779,385 @@ await test('the seat runs the same hooks with an empty draft and with one', asyn
 	helper.state.draft = '做个图';
 	mounted.rerender();
 	assert.equal(mounted.instance.index, emptyPass, 'hooks must not depend on whether the draft is empty');
+});
+
+// ---------------------------------------------------------------------------
+// Codex-style composer predictions (PredictionControl)
+// ---------------------------------------------------------------------------
+function makeFakeComposerDom(sessionId) {
+	const placeholder = {
+		attrs: {},
+		setAttribute(name, value) { this.attrs[name] = value; },
+		removeAttribute(name) { delete this.attrs[name]; },
+	};
+	const grow = {
+		style: { position: 'relative' },
+		children: [],
+		appendChild(node) { node.__owner = this; node.isConnected = true; this.children.push(node); return node; },
+		remove(node) { node.isConnected = false; this.children = this.children.filter((n) => n !== node); },
+		querySelector(sel) { return sel === '[data-composer-placeholder]' ? placeholder : null; },
+	};
+	const editor = {
+		tagName: 'DIV',
+		isContentEditable: true,
+		textContent: '',
+		style: { minHeight: '' },
+		clientWidth: 420,
+		offsetLeft: 0,
+		offsetTop: 0,
+		parentElement: grow,
+		focused: false,
+		focus() { this.focused = true; },
+		contains(node) { return node === this; },
+		querySelector: () => null,
+		closest: () => null,
+	};
+	const prevWindow = globalThis.window;
+	const prevQuery = document.querySelector;
+	const prevQueryAll = document.querySelectorAll;
+	const prevActive = document.activeElement;
+	const prevCreateTextNode = document.createTextNode;
+	const prevCreateElement = document.createElement;
+	const listeners = [];
+	let openPopup = false;
+
+	globalThis.window = {
+		...prevWindow,
+		addEventListener(type, handler) { listeners.push({ type, handler }); },
+		removeEventListener(type, handler) {
+			const at = listeners.findIndex((entry) => entry.type === type && entry.handler === handler);
+			if (at >= 0) listeners.splice(at, 1);
+		},
+	};
+	document.createTextNode = (value) => ({ nodeValue: value });
+	document.createElement = (tag) => {
+		const node = prevCreateElement(tag);
+		node.style = {};
+		node.isConnected = false;
+		node.removeAttribute = (name) => { delete node.attrs[name]; };
+		return node;
+	};
+	document.querySelector = (sel) => {
+		if (sel.includes('[data-composer-input]')) return editor;
+		return prevQuery(sel);
+	};
+	document.querySelectorAll = (sel) => {
+		if (sel.includes('[data-composer-input]')) return [editor];
+		if (sel.includes('[role="listbox"]')) return openPopup ? [{ getBoundingClientRect: () => ({ width: 120, height: 80 }) }] : [];
+		return [];
+	};
+	document.activeElement = editor;
+
+	return {
+		editor,
+		grow,
+		placeholder,
+		setOpenPopup(value) { openPopup = value; },
+		dispatch(type, event) {
+			for (const entry of [...listeners]) {
+				if (entry.type === type) entry.handler(event);
+			}
+		},
+		restore() {
+			globalThis.window = prevWindow;
+			document.querySelector = prevQuery;
+			document.querySelectorAll = prevQueryAll;
+			document.activeElement = prevActive;
+			document.createTextNode = prevCreateTextNode;
+			document.createElement = prevCreateElement;
+		},
+	};
+}
+
+await test('prediction triggers after running->idle, ghosts inline, hides placeholder, and Tab inserts without sending', async () => {
+	settingsPayload = { ok: true, values: { predictEnabled: true } };
+	requests.length = 0;
+	nextResponse = { body: { ok: true, suggestion: '运行单元测试验证修改', roundKey: 'r-1' } };
+	const registrations = installPlugin();
+	const helper = makeHelpers({ draft: '' });
+	const session = { running: true, blank: false, removed: false };
+	const props = { ...helper.props, useSession: (sel) => sel(session) };
+	const dom = makeFakeComposerDom(props.sessionId);
+	try {
+		const mounted = mountComponent(predictionRegistration(registrations).component, props);
+		await sleep(0);
+		assert.equal(requests.filter((r) => String(r.url) === '/api/prompt-enhance/predict').length, 0, 'no prediction while running');
+
+		// Turn completes.
+		session.running = false;
+		mounted.rerender();
+		await sleep(420);
+		mounted.rerender();
+
+		const predictPosts = requests.filter((r) => String(r.url) === '/api/prompt-enhance/predict');
+		assert.equal(predictPosts.length, 1, 'predicts once after assistant finishes');
+		assert.equal(predictPosts[0].body.sessionId, props.sessionId);
+		assert.equal(dom.grow.children.length, 1, 'ghost layer is mounted inside composer container');
+		assert.equal(dom.placeholder.attrs['data-pe-pred-hidden'], 'true', 'default placeholder is hidden while ghost is shown');
+
+		// Tab inserts into editable draft without sending and restores placeholder.
+		let prevented = false;
+		let stopped = false;
+		dom.dispatch('keydown', {
+			key: 'Tab', shiftKey: false, altKey: false, ctrlKey: false, metaKey: false,
+			isComposing: false, keyCode: 9, defaultPrevented: false, target: dom.editor,
+			preventDefault() { prevented = true; },
+			stopPropagation() { stopped = true; },
+			stopImmediatePropagation() { stopped = true; },
+		});
+		mounted.rerender();
+		assert.equal(prevented, true, 'Tab is consumed when accepting a prediction');
+		assert.equal(stopped, true);
+		assert.equal(helper.writes.length, 1);
+		assert.equal(helper.writes[0].text, '运行单元测试验证修改');
+		assert.equal(dom.editor.focused, true, 'focus returns to composer editor for editing');
+		assert.equal(dom.grow.children.length, 0, 'ghost layer clears after accept');
+		assert.equal(dom.placeholder.attrs['data-pe-pred-hidden'], undefined, 'placeholder is restored after accept');
+	} finally {
+		dom.restore();
+	}
+});
+
+await test('typing hides prediction, clearing draft restores cached suggestion without re-calling API, and Esc dismisses', async () => {
+	settingsPayload = { ok: true, values: { predictEnabled: true } };
+	requests.length = 0;
+	nextResponse = { body: { ok: true, suggestion: '检查一下 git diff', roundKey: 'r-2' } };
+	const registrations = installPlugin();
+	const helper = makeHelpers({ draft: '' });
+	const session = { running: true, blank: false, removed: false };
+	const props = { ...helper.props, useSession: (sel) => sel(session) };
+	const dom = makeFakeComposerDom(props.sessionId);
+	try {
+		const mounted = mountComponent(predictionRegistration(registrations).component, props);
+		await sleep(0);
+		session.running = false;
+		mounted.rerender();
+		await sleep(420);
+		mounted.rerender();
+		assert.equal(dom.grow.children.length, 1);
+
+		// Typing hides ghost text immediately.
+		helper.state.draft = '先';
+		dom.editor.textContent = '先';
+		mounted.rerender();
+		assert.equal(dom.grow.children.length, 0, 'ghost hides while draft is non-empty');
+
+		// Clearing draft back to empty restores the cached suggestion with zero extra requests.
+		helper.state.draft = '';
+		dom.editor.textContent = '';
+		mounted.rerender();
+		assert.equal(dom.grow.children.length, 1, 'cached ghost reappears when draft returns to empty');
+		assert.equal(requests.filter((r) => String(r.url) === '/api/prompt-enhance/predict').length, 1);
+
+		// Esc dismisses for the rest of this turn.
+		let prevented = false;
+		dom.dispatch('keydown', {
+			key: 'Escape', shiftKey: false, altKey: false, ctrlKey: false, metaKey: false,
+			isComposing: false, keyCode: 27, defaultPrevented: false, target: dom.editor,
+			preventDefault() { prevented = true; },
+			stopPropagation() {},
+		});
+		mounted.rerender();
+		assert.equal(prevented, true);
+		assert.equal(dom.grow.children.length, 0, 'Esc clears ghost layer');
+	} finally {
+		dom.restore();
+	}
+});
+
+await test('IME composition and open slash/mention popups block Tab interception', async () => {
+	settingsPayload = { ok: true, values: { predictEnabled: true } };
+	requests.length = 0;
+	nextResponse = { body: { ok: true, suggestion: '补一下边界测试', roundKey: 'r-3' } };
+	const registrations = installPlugin();
+	const helper = makeHelpers({ draft: '' });
+	const session = { running: true, blank: false, removed: false };
+	const props = { ...helper.props, useSession: (sel) => sel(session) };
+	const dom = makeFakeComposerDom(props.sessionId);
+	try {
+		const mounted = mountComponent(predictionRegistration(registrations).component, props);
+		await sleep(0);
+		session.running = false;
+		mounted.rerender();
+		await sleep(420);
+		mounted.rerender();
+		assert.equal(dom.grow.children.length, 1);
+
+		// IME composing event must not be intercepted.
+		let imePrevented = false;
+		dom.dispatch('keydown', {
+			key: 'Tab', shiftKey: false, altKey: false, ctrlKey: false, metaKey: false,
+			isComposing: true, keyCode: 229, defaultPrevented: false, target: dom.editor,
+			preventDefault() { imePrevented = true; },
+			stopPropagation() {},
+		});
+		assert.equal(imePrevented, false);
+		assert.equal(helper.writes.length, 0);
+
+		// Open slash/mention listbox must keep Tab ownership.
+		dom.setOpenPopup(true);
+		let popupPrevented = false;
+		dom.dispatch('keydown', {
+			key: 'Tab', shiftKey: false, altKey: false, ctrlKey: false, metaKey: false,
+			isComposing: false, keyCode: 9, defaultPrevented: false, target: dom.editor,
+			preventDefault() { popupPrevented = true; },
+			stopPropagation() {},
+		});
+		assert.equal(popupPrevented, false);
+		assert.equal(helper.writes.length, 0);
+	} finally {
+		dom.restore();
+	}
+});
+
+await test('Alt+ArrowDown rerolls with avoid candidates and updates the ghost text', async () => {
+	settingsPayload = { ok: true, values: { predictEnabled: true } };
+	requests.length = 0;
+	let callIndex = 0;
+	nextResponse = () => {
+		callIndex += 1;
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({
+				ok: true,
+				suggestion: callIndex === 1 ? '跑一下 npm test' : '整理 PR 说明文档',
+				roundKey: 'r-4',
+			}),
+		};
+	};
+	const registrations = installPlugin();
+	const helper = makeHelpers({ draft: '' });
+	const session = { running: true, blank: false, removed: false };
+	const props = { ...helper.props, useSession: (sel) => sel(session) };
+	const dom = makeFakeComposerDom(props.sessionId);
+	try {
+		const mounted = mountComponent(predictionRegistration(registrations).component, props);
+		await sleep(0);
+		session.running = false;
+		mounted.rerender();
+		await sleep(420);
+		mounted.rerender();
+
+		let prevented = false;
+		dom.dispatch('keydown', {
+			key: 'ArrowDown', altKey: true, shiftKey: false, ctrlKey: false, metaKey: false,
+			isComposing: false, keyCode: 40, defaultPrevented: false, target: dom.editor,
+			preventDefault() { prevented = true; },
+			stopPropagation() {},
+		});
+		await sleep(20);
+		mounted.rerender();
+
+		assert.equal(prevented, true);
+		const predictPosts = requests.filter((r) => String(r.url) === '/api/prompt-enhance/predict');
+		assert.equal(predictPosts.length, 2);
+		assert.equal(predictPosts[1].body.reroll, true);
+		assert.deepEqual(predictPosts[1].body.avoid, ['跑一下 npm test']);
+		const sr = flatten(mounted.rerender().tree).find((n) => n.props?.['data-pe-pred-active'] === 'true');
+		assert.match(sr.children[0], /整理 PR 说明文档/u);
+	} finally {
+		dom.restore();
+	}
+});
+
+await test('starting a new turn clears active ghost text and disables prediction when switch or referenceContext is off', async () => {
+	for (const [label, values] of [
+		['predictEnabled off', { predictEnabled: false, referenceContext: true }],
+		['default (predictEnabled omitted)', { referenceContext: true }],
+		['referenceContext off', { predictEnabled: true, referenceContext: false }],
+	]) {
+		settingsPayload = { ok: true, values };
+		requests.length = 0;
+		nextResponse = { body: { ok: true, suggestion: '不应出现', roundKey: 'r-5' } };
+		const registrations = installPlugin();
+		const helper = makeHelpers({ draft: '' });
+		const session = { running: true, blank: false, removed: false };
+		const props = { ...helper.props, useSession: (sel) => sel(session) };
+		const dom = makeFakeComposerDom(props.sessionId);
+		try {
+			const mounted = mountComponent(predictionRegistration(registrations).component, props);
+			await sleep(0);
+			session.running = false;
+			mounted.rerender();
+			await sleep(420);
+			assert.equal(
+				requests.filter((r) => String(r.url) === '/api/prompt-enhance/predict').length,
+				0,
+				`${label}: sends no predict requests`,
+			);
+		} finally {
+			dom.restore();
+		}
+	}
+});
+
+await test('prediction shortcuts never intercept focus on document.body, toolbar buttons, or another session', async () => {
+	settingsPayload = { ok: true, values: { predictEnabled: true, referenceContext: true } };
+	requests.length = 0;
+	nextResponse = { body: { ok: true, suggestion: '补充回归测试', roundKey: 'r-6' } };
+	const registrations = installPlugin();
+	const helper = makeHelpers({ draft: '' });
+	const session = { running: true, blank: false, removed: false };
+	const props = { ...helper.props, useSession: (sel) => sel(session) };
+	const dom = makeFakeComposerDom(props.sessionId);
+	try {
+		const mounted = mountComponent(predictionRegistration(registrations).component, props);
+		await sleep(0);
+		session.running = false;
+		mounted.rerender();
+		await sleep(420);
+		mounted.rerender();
+		assert.equal(dom.grow.children.length, 1);
+
+		const fire = (key, extra, target, active) => {
+			document.activeElement = active;
+			let prevented = false;
+			dom.dispatch('keydown', {
+				key, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false,
+				isComposing: false, keyCode: key === 'Tab' ? 9 : key === 'Escape' ? 27 : 40,
+				defaultPrevented: false, target,
+				preventDefault() { prevented = true; },
+				stopPropagation() {},
+				stopImmediatePropagation() {},
+				...extra,
+			});
+			return prevented;
+		};
+
+		// 1. Focus on document.body (outside composer): Tab / Escape / Alt+ArrowDown must pass through.
+		assert.equal(fire('Tab', {}, document.body, document.body), false, 'Tab on body must not be intercepted');
+		assert.equal(fire('Escape', {}, document.body, document.body), false, 'Esc on body must not be intercepted');
+		assert.equal(fire('ArrowDown', { altKey: true }, document.body, document.body), false, 'Alt+ArrowDown on body must not be intercepted');
+
+		// 2. Focus inside a non-interactive region of ANOTHER session must not be intercepted.
+		const otherSessionScope = { getAttribute: (name) => (name === 'data-conversation-session' ? 'other-session' : null) };
+		const otherPane = { tagName: 'DIV', closest: (sel) => (sel === '[data-conversation-session]' ? otherSessionScope : null) };
+		assert.equal(fire('Tab', {}, otherPane, otherPane), false, 'Tab in another session must not be intercepted');
+		assert.equal(fire('Escape', {}, otherPane, otherPane), false, 'Esc in another session must not be intercepted');
+
+		// 3. Focus on an interactive toolbar button inside the composer card must keep native Tab navigation.
+		const card = {
+			nodes: new Set(),
+			contains(n) { return this.nodes.has(n); },
+		};
+		const toolbarBtn = { tagName: 'BUTTON', closest: () => null, getAttribute: () => null };
+		const cardPadding = { tagName: 'DIV', closest: () => null, getAttribute: () => null };
+		card.nodes.add(dom.editor);
+		card.nodes.add(toolbarBtn);
+		card.nodes.add(cardPadding);
+		dom.editor.closest = (sel) => (sel === '[data-composer-card]' ? card : null);
+
+		assert.equal(fire('Tab', {}, toolbarBtn, toolbarBtn), false, 'Tab on a composer toolbar button must not be intercepted');
+		assert.equal(helper.writes.length, 0);
+
+		// 4. Non-interactive interior of THIS session's composer card still accepts Tab.
+		assert.equal(fire('Tab', {}, cardPadding, cardPadding), true, 'Tab inside this session composer card accepts');
+		assert.equal(helper.writes.length, 1);
+		assert.equal(helper.writes[0].text, '补充回归测试');
+	} finally {
+		dom.restore();
+	}
 });
 
 console.log(failures === 0 ? '\nALL CLIENT TESTS PASSED' : `\n${failures} CLIENT TEST(S) FAILED`);

@@ -37,6 +37,10 @@ await test('Config declares only the user preferences', async () => {
 		'customRules',
 		'enhanceModel',
 		'enhanceProvider',
+		'predictEnabled',
+		'predictModel',
+		'predictProvider',
+		'predictUseCustomModel',
 		'referenceContext',
 		'referenceFiles',
 		'referenceImages',
@@ -1274,6 +1278,10 @@ await test('settings GET returns the defaults', async () => {
 		// The custom-rule list is a live preference like the others: an empty array
 		// keeps older configs readable without touching the three shipped rule sets.
 		customRules: '[]',
+		predictEnabled: false,
+		predictUseCustomModel: false,
+		predictProvider: '',
+		predictModel: '',
 	});
 });
 
@@ -1321,7 +1329,7 @@ await test('the reported version and release notes follow an in-place update', a
 	try {
 		const copyInto = (version, body) => {
 			fs.copyFileSync(path.join(REPO_ROOT, 'index.js'), path.join(dir, 'index.js'));
-			for (const name of ['legacy-rules.mjs', 'intent-first-rules.mjs', 'workbuddy-rules.mjs']) {
+			for (const name of ['legacy-rules.mjs', 'intent-first-rules.mjs', 'workbuddy-rules.mjs', 'prediction-rules.mjs']) {
 				fs.copyFileSync(path.join(REPO_ROOT, name), path.join(dir, name));
 			}
 			fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
@@ -2422,6 +2430,213 @@ await test('the settings route publishes the file policy it enforces', async () 
 	assert.equal(slim.changelog, undefined);
 	assert.equal(slim.fileLimits.textPreviewChars, 6000);
 	assert.equal(slim.values.ruleSet, 'legacy');
+});
+
+// ---------------------------------------------------------------------------
+// Codex-style composer predictions (/api/prompt-enhance/predict)
+// ---------------------------------------------------------------------------
+const predictRoute = (routes) => routeByPath(routes, '/api/prompt-enhance/predict');
+
+await test('predict route predicts the next prompt after a completed assistant turn and caches per round', async () => {
+	const llm = fakeLlm({ textParts: ['运行单元测试并确认改动没有回归。'] });
+	const derived = [
+		textMessage('user', '帮我把缓存层拆到独立文件'),
+		textMessage('assistant', '已拆出 cache.mjs 并更新了引用。'),
+	];
+	const { ctx, routes } = makeCtx({ llm, derived, selection: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } });
+	plugin.apply(ctx, { predictEnabled: true });
+
+	const first = await callRoute(predictRoute(routes), { sessionId: 's1' });
+	assert.equal(first.json.ok, true);
+	assert.equal(first.json.suggestion, '运行单元测试并确认改动没有回归');
+	assert.equal(first.json.cached, false);
+	assert.equal(first.json.roundKey.length, 16);
+	assert.equal(llm.calls.length, 1);
+	assert.equal(Array.isArray(llm.calls[0].messages[0].content), true, 'DSH ctx.llm requires content part arrays');
+	assert.equal(llm.calls[0].messages[0].content[0].type, 'text');
+	assert.equal(llm.calls[0].reasoningEffort, 'low', 'high session reasoning effort is downgraded for fast prediction');
+
+	// Second call on the same completed turn hits the turn cache without billing the model again.
+	const second = await callRoute(predictRoute(routes), { sessionId: 's1' });
+	assert.equal(second.json.ok, true);
+	assert.equal(second.json.suggestion, first.json.suggestion);
+	assert.equal(second.json.cached, true);
+	assert.equal(llm.calls.length, 1, 'cached turn must not invoke the model a second time');
+});
+
+await test('predict route defaults to off, respects referenceContext, and skips empty/user-last/running sessions', async () => {
+	const llm = fakeLlm({ textParts: ['不会调用'] });
+	let derivedReads = 0;
+	const { ctx: defaultCtx, routes: defaultRoutes } = makeCtx({ llm });
+	defaultCtx.sessions = {
+		get: () => ({ id: 's1', deriveMessages: () => { derivedReads += 1; return [textMessage('user', 'hi'), textMessage('assistant', 'hello')]; } }),
+	};
+	plugin.apply(defaultCtx, {});
+	const defaultOff = await callRoute(predictRoute(defaultRoutes), { sessionId: 's1' });
+	assert.equal(defaultOff.json.ok, true);
+	assert.equal(defaultOff.json.suggestion, null);
+	assert.equal(defaultOff.json.reason, 'disabled');
+	assert.equal(derivedReads, 0, 'default-off prediction must not read conversation history');
+	assert.equal(llm.calls.length, 0);
+
+	// Even when predictEnabled is on, referenceContext: false must hard-block history reads and LLM calls.
+	const { ctx: noCtxCtx, routes: noCtxRoutes } = makeCtx({ llm });
+	noCtxCtx.sessions = {
+		get: () => ({ id: 's1', deriveMessages: () => { derivedReads += 1; return [textMessage('user', 'secret'), textMessage('assistant', 'noted')]; } }),
+	};
+	plugin.apply(noCtxCtx, { predictEnabled: true, referenceContext: false });
+	const contextBlocked = await callRoute(predictRoute(noCtxRoutes), { sessionId: 's1' });
+	assert.equal(contextBlocked.json.ok, true);
+	assert.equal(contextBlocked.json.suggestion, null);
+	assert.equal(contextBlocked.json.reason, 'context_disabled');
+	assert.equal(derivedReads, 0, 'referenceContext=false must prevent reading session messages');
+	assert.equal(llm.calls.length, 0);
+
+	const { ctx: emptyCtx, routes: emptyRoutes } = makeCtx({ llm, derived: [] });
+	plugin.apply(emptyCtx, { predictEnabled: true });
+	const empty = await callRoute(predictRoute(emptyRoutes), { sessionId: 's1' });
+	assert.equal(empty.json.ok, true);
+	assert.equal(empty.json.suggestion, null);
+	assert.equal(empty.json.reason, 'no_turn');
+
+	const { ctx: runCtx, routes: runRoutes } = makeCtx({
+		llm,
+		derived: [textMessage('user', 'hi'), textMessage('assistant', 'working')],
+	});
+	runCtx.sessions = {
+		get: () => ({ id: 's1', running: true, deriveMessages: () => [textMessage('user', 'hi'), textMessage('assistant', 'working')] }),
+	};
+	plugin.apply(runCtx, { predictEnabled: true });
+	const running = await callRoute(predictRoute(runRoutes), { sessionId: 's1' });
+	assert.equal(running.json.ok, true);
+	assert.equal(running.json.suggestion, null);
+	assert.equal(running.json.reason, 'running');
+	assert.equal(llm.calls.length, 0);
+});
+
+await test('predict route respects dedicated predictProvider/predictModel only when predictUseCustomModel is on', async () => {
+	const llm = fakeLlm({
+		textParts: ['补齐失败分支的单测'],
+		providers: [{ id: 'p1', name: 'P1' }, { id: 'fast', name: 'Fast' }],
+	});
+	const derived = [textMessage('user', '写完了路由'), textMessage('assistant', '路由已就绪')];
+	const { ctx, routes } = makeCtx({ llm, derived, selection: { provider: 'p1', model: 'main-model' } });
+	plugin.apply(ctx, { predictEnabled: true, predictUseCustomModel: true, predictProvider: 'fast', predictModel: 'mini' });
+
+	const pinned = await callRoute(predictRoute(routes), { sessionId: 's1' });
+	assert.equal(pinned.json.ok, true);
+	assert.deepEqual(pinned.json.model, { provider: 'fast', model: 'mini' });
+	assert.equal(llm.calls[0].provider, 'fast');
+	assert.equal(llm.calls[0].model, 'mini');
+
+	const llmOff = fakeLlm({
+		textParts: ['补齐失败分支的单测'],
+		providers: [{ id: 'p1', name: 'P1' }, { id: 'fast', name: 'Fast' }],
+	});
+	const { ctx: offCtx, routes: offRoutes } = makeCtx({ llm: llmOff, derived, selection: { provider: 'p1', model: 'main-model' } });
+	plugin.apply(offCtx, { predictEnabled: true, predictUseCustomModel: false, predictProvider: 'fast', predictModel: 'mini' });
+	const inherited = await callRoute(predictRoute(offRoutes), { sessionId: 's1' });
+	assert.equal(inherited.json.ok, true);
+	assert.deepEqual(inherited.json.model, { provider: 'p1', model: 'main-model' });
+});
+
+await test('predict route rerolls with avoid candidates and deduplicates one repeat automatically', async () => {
+	const llm = fakeLlm({
+		textSequence: [
+			['运行测试检查边界情况'],
+			['运行测试检查边界情况'],
+			['检查一下 git diff 并准备提交'],
+		],
+	});
+	const derived = [textMessage('user', '修复了越界 bug'), textMessage('assistant', '补丁已经应用。')];
+	const { ctx, routes } = makeCtx({ llm, derived });
+	plugin.apply(ctx, { predictEnabled: true });
+
+	const first = await callRoute(predictRoute(routes), { sessionId: 's1' });
+	assert.equal(first.json.suggestion, '运行测试检查边界情况');
+
+	const reroll = await callRoute(predictRoute(routes), {
+		sessionId: 's1',
+		reroll: true,
+		avoid: ['运行测试检查边界情况'],
+	});
+	assert.equal(reroll.json.ok, true);
+	assert.equal(reroll.json.suggestion, '检查一下 git diff 并准备提交');
+	assert.equal(reroll.json.dedupRetry, true);
+	assert.equal(llm.calls.length, 3, 'initial + duplicate + automatic dedup retry');
+	assert.match(llm.calls[1].messages[0].content[0].text, /<avoid_candidates>[\s\S]*运行测试检查边界情况/u);
+});
+
+await test('predict route returns suggestion null on SKIP and retries without reasoningEffort if adapter rejects it', async () => {
+	const skipLlm = fakeLlm({ textParts: ['SKIP'] });
+	const derived = [textMessage('user', '谢谢'), textMessage('assistant', '不客气，随时找我。')];
+	const { ctx: skipCtx, routes: skipRoutes } = makeCtx({ llm: skipLlm, derived });
+	plugin.apply(skipCtx, { predictEnabled: true });
+	const skipped = await callRoute(predictRoute(skipRoutes), { sessionId: 's1' });
+	assert.equal(skipped.json.ok, true);
+	assert.equal(skipped.json.suggestion, null);
+	assert.equal(skipped.json.reason, 'skipped');
+
+	const calls = [];
+	const fallbackLlm = {
+		listProviders: () => [{ id: 'p1', name: 'P1' }],
+		resolveModelInfo: async () => ({}),
+		prepareCall: async (cfg) => {
+			if (cfg.reasoningEffort !== undefined) {
+				const err = new Error('unsupported reasoningEffort');
+				err.code = '400';
+				throw err;
+			}
+			return {
+				config: { ...cfg },
+				stream: async function* (opts) {
+					calls.push(opts);
+					yield { type: 'text-delta', text: '把改动整理成提交说明' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			};
+		},
+	};
+	const { ctx: fbCtx, routes: fbRoutes } = makeCtx({
+		llm: fallbackLlm,
+		derived: [textMessage('user', '改完了'), textMessage('assistant', '已通过全部检查')],
+		selection: { provider: 'p1', model: 'm1', reasoningEffort: 'high' },
+	});
+	plugin.apply(fbCtx, { predictEnabled: true });
+	const recovered = await callRoute(predictRoute(fbRoutes), { sessionId: 's1' });
+	assert.equal(recovered.json.ok, true);
+	assert.equal(recovered.json.suggestion, '把改动整理成提交说明');
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].reasoningEffort, undefined);
+});
+
+await test('settings POST persists and validates prediction preferences', async () => {
+	const live = {};
+	const { ctx, routes } = makeCtx({ llm: fakeLlm({ textParts: ['x'] }) });
+	ctx.fiber = { entry: { options: { id: 'dsh-prompt-rewriter', config: live } } };
+	ctx.settings = { update: async (ns, patch) => { Object.assign(live, patch); } };
+	ctx.get = ((original) => (name) => (name === 'settings' ? ctx.settings : original(name)))(ctx.get.bind(ctx));
+	plugin.apply(ctx, {});
+	const route = routeByPath(routes, '/api/prompt-enhance/settings');
+
+	const saved = await (await route.fetch(new Request('http://x/api/prompt-enhance/settings', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ predictEnabled: false, predictUseCustomModel: true, predictProvider: 'p1', predictModel: 'fast-1' }),
+	}))).json();
+	assert.equal(saved.ok, true);
+	assert.equal(saved.values.predictEnabled, false);
+	assert.equal(saved.values.predictUseCustomModel, true);
+	assert.equal(saved.values.predictProvider, 'p1');
+	assert.equal(saved.values.predictModel, 'fast-1');
+
+	const bad = await (await route.fetch(new Request('http://x/api/prompt-enhance/settings', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ predictEnabled: 'yes' }),
+	}))).json();
+	assert.equal(bad.ok, false);
+	assert.equal(bad.code, 'BAD_REQUEST');
 });
 
 console.log(failures === 0 ? '\nALL HOST TESTS PASSED' : `\n${failures} HOST TEST(S) FAILED`);

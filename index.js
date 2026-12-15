@@ -23,6 +23,7 @@ import { zstdDecompressSync } from 'node:zlib';
 import z from '@deepseek-ai/schemastery';
 import { INTENT_FIRST_RULES } from './intent-first-rules.mjs';
 import { LEGACY_RULES } from './legacy-rules.mjs';
+import { PREDICT_SYSTEM_PROMPT, buildPredictionUserContent, extractPredictionTurns, normalizePredictionOutput, predictionFingerprint } from './prediction-rules.mjs';
 import { WORKBUDDY_RULES } from './workbuddy-rules.mjs';
 
 const RULE_SET_LEGACY = 'legacy';
@@ -49,6 +50,9 @@ const isRuleSelection = (value) => typeof value === 'string'
 
 /** Exact route the browser half posts to. */
 const ROUTE_PATH = '/api/prompt-enhance';
+
+/** Exact route the browser half posts to for Codex-style next-prompt prediction. */
+const PREDICT_PATH = '/api/prompt-enhance/predict';
 
 /**
  * Live preferences owned by the settings page; every field here must remain volatile.
@@ -87,6 +91,12 @@ export const Config = z.object({
 	ruleSet: z.string().volatile(),
 	/** User-supplied rule sets, stored as a JSON array string; `[]` when none exist. */
 	customRules: z.string().volatile(),
+	/** Codex-style composer predictions after an assistant reply. */
+	predictEnabled: z.boolean().volatile(),
+	/** Off means "follow the session's model" for predictions too. */
+	predictUseCustomModel: z.boolean().volatile(),
+	predictProvider: z.string().volatile(),
+	predictModel: z.string().volatile(),
 });
 
 /** Defensive defaults; every value is overridable through the row's `config`. */
@@ -121,6 +131,18 @@ const DEFAULTS = Object.freeze({
 	ruleSet: RULE_SET_LEGACY,
 	// No user rules by default: an older config without this key reads as "none".
 	customRules: '[]',
+	// Codex-style composer predictions: opt-in (off by default) so existing users
+	// incur zero background model calls until explicitly enabled in Settings.
+	predictEnabled: false,
+	predictUseCustomModel: false,
+	predictProvider: '',
+	predictModel: '',
+	predictMaxChars: 400,
+	predictMaxOutputTokens: 320,
+	predictTimeoutMs: 25000,
+	predictHistoryTokenBudget: 4000,
+	predictHistoryMaxMessages: 12,
+	predictHistoryMessageChars: 2400,
 });
 
 /** Hard stop for the adaptive budget, independent of what a model declares. */
@@ -396,6 +418,16 @@ function resolveConfig(raw) {
 		ruleShortcutEnabled: optionalBoolean(config.ruleShortcutEnabled, DEFAULTS.ruleShortcutEnabled),
 		ruleSet: isRuleSelection(config.ruleSet) ? config.ruleSet : DEFAULTS.ruleSet,
 		customRules: typeof config.customRules === 'string' ? config.customRules : DEFAULTS.customRules,
+		predictEnabled: optionalBoolean(config.predictEnabled, DEFAULTS.predictEnabled),
+		predictUseCustomModel: optionalBoolean(config.predictUseCustomModel, DEFAULTS.predictUseCustomModel),
+		predictProvider: optionalString(config.predictProvider, DEFAULTS.predictProvider),
+		predictModel: optionalString(config.predictModel, DEFAULTS.predictModel),
+		predictMaxChars: positiveInteger(config.predictMaxChars, DEFAULTS.predictMaxChars, 4000),
+		predictMaxOutputTokens: positiveInteger(config.predictMaxOutputTokens, DEFAULTS.predictMaxOutputTokens, 4096),
+		predictTimeoutMs: positiveInteger(config.predictTimeoutMs, DEFAULTS.predictTimeoutMs, 120000),
+		predictHistoryTokenBudget: positiveInteger(config.predictHistoryTokenBudget, DEFAULTS.predictHistoryTokenBudget, 40000),
+		predictHistoryMaxMessages: positiveInteger(config.predictHistoryMaxMessages, DEFAULTS.predictHistoryMaxMessages, 60),
+		predictHistoryMessageChars: positiveInteger(config.predictHistoryMessageChars, DEFAULTS.predictHistoryMessageChars, 20000),
 	};
 }
 
@@ -1340,6 +1372,292 @@ function liveConfig(scope, config) {
 	return resolveConfig({ ...config, ...live });
 }
 
+/** Maximum sessions held in the in-memory next-prompt prediction cache. */
+const PREDICT_CACHE_LIMIT = 64;
+
+/**
+ * Resolve the model route for next-prompt prediction.
+ *
+ * Uses the user's dedicated prediction model when `predictUseCustomModel` is
+ * enabled; otherwise follows the session's active model (then deployment
+ * default), mirroring {@link resolveRoute} and Codex's `ThreadSampleParams`.
+ */
+function resolvePredictRoute(scope, sessionId, config) {
+	const pinnedProvider = config?.predictProvider;
+	const pinnedModel = config?.predictModel;
+	if (config?.predictUseCustomModel === true
+		&& typeof pinnedProvider === 'string' && pinnedProvider.length > 0
+		&& typeof pinnedModel === 'string' && pinnedModel.length > 0) {
+		return { provider: pinnedProvider, model: pinnedModel };
+	}
+	if (typeof sessionId === 'string' && sessionId.length > 0) {
+		const sessions = scope.get('sessions');
+		const projections = scope.get('sessionProjections');
+		const session = sessions?.get(sessionId);
+		if (session !== undefined && projections !== undefined) {
+			try {
+				const selection = projections.snapshot(session, ['modelSelection']).values.modelSelection;
+				const picked = selection?.next ?? selection?.lastUsed;
+				if (picked !== null && picked !== undefined && typeof picked.provider === 'string') return picked;
+			} catch {
+				// Fall through to deployment default.
+			}
+		}
+	}
+	const fallback = scope.get('agentDefaultModel')?.currentSelection();
+	return fallback !== null && fallback !== undefined && typeof fallback.provider === 'string' ? fallback : undefined;
+}
+
+/** Remember one session's latest turn-bound prediction within the LRU cap. */
+function rememberPrediction(cache, sessionId, entry) {
+	if (cache.has(sessionId)) cache.delete(sessionId);
+	else if (cache.size >= PREDICT_CACHE_LIMIT) cache.delete(cache.keys().next().value);
+	cache.set(sessionId, entry);
+}
+
+/**
+ * Pick a fast reasoning effort for prediction calls when the inherited route
+ * already enables reasoning. Returns undefined for non-reasoning routes so
+ * adapters that reject unknown effort params stay untouched.
+ */
+function predictionReasoningEffort(route) {
+	if (typeof route?.reasoningEffort !== 'string' || route.reasoningEffort.length === 0) return undefined;
+	const lower = route.reasoningEffort.toLowerCase();
+	if (lower === 'none' || lower === 'minimal' || lower === 'low') return route.reasoningEffort;
+	return 'low';
+}
+
+/**
+ * Execute one lightweight prediction completion with automatic fallback when a
+ * provider rejects the downgraded reasoningEffort or spends its initial budget
+ * on thinking (issue #13 pattern).
+ */
+async function generatePrediction(scope, config, route, turns, avoid, signal, windowCache, sessionId) {
+	const llm = scope.llm;
+	if (llm === undefined) throw new EnhanceFailure('UNAVAILABLE', '当前运行的 Harness 未提供模型服务，无法预测提示词。');
+	const providers = llm.listProviders();
+	if (!providers.some((entry) => entry.id === route.provider)) {
+		throw new EnhanceFailure('NO_ADAPTER', `模型提供商「${route.provider}」未启用，无法预测提示词。`);
+	}
+
+	const messages = [{ role: 'user', content: [{ type: 'text', text: buildPredictionUserContent(turns, avoid) }] }];
+	const limits = await resolveTokenCeiling(scope, route, signal, config, windowCache);
+	const ceiling = limits.ceiling;
+	let effort = predictionReasoningEffort(route);
+	let budget = Math.min(config.predictMaxOutputTokens + (effort !== undefined ? 640 : 0), ceiling);
+
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		let call;
+		try {
+			call = await llm.prepareCall(
+				{
+					provider: route.provider,
+					model: route.model,
+					maxTokens: Math.min(budget, ceiling),
+					...(effort === undefined ? {} : { reasoningEffort: effort }),
+				},
+				signal,
+			);
+		} catch (error) {
+			if (signal.aborted) throw error;
+			// A model/adapter that rejects our downgraded effort parameter falls back
+			// cleanly to omitting reasoningEffort on the second attempt.
+			if (effort !== undefined && attempt === 0) {
+				effort = undefined;
+				continue;
+			}
+			const code = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
+			throw new EnhanceFailure(code, describeFailure(code, `模型准备失败：${error?.message ?? '未知错误'}`));
+		}
+
+		let text = '';
+		let finish;
+		let reasoningChars = 0;
+		for await (const chunk of call.stream({
+			...call.config,
+			system: PREDICT_SYSTEM_PROMPT,
+			messages,
+			signal,
+			...(sessionId === undefined || route.provider.toLowerCase().includes('deepseek') ? {} : { sessionId }),
+		})) {
+			signal.throwIfAborted();
+			if (chunk.type === 'text-delta') {
+				text += chunk.text;
+				// Suggestions are concise; stop runaway output early.
+				if (text.length > config.predictMaxChars * 4) return { text: null, reason: 'too_long' };
+			} else if (chunk.type === 'reasoning-delta') {
+				reasoningChars += typeof chunk.text === 'string' ? chunk.text.length : 0;
+			} else if (chunk.type === 'finish') {
+				finish = chunk.reason;
+			}
+		}
+		signal.throwIfAborted();
+
+		if (finish !== undefined && (finish.kind === 'error' || finish.kind === 'aborted')) {
+			const failure = finish.failure;
+			const code = typeof failure?.code === 'string' ? failure.code : 'UNKNOWN';
+			if (finish.kind === 'error' && effort !== undefined && attempt === 0 && text.trim().length === 0) {
+				effort = undefined;
+				continue;
+			}
+			if (finish.kind === 'error' && attempt === 0 && budget < ceiling && text.trim().length === 0
+				&& (reasoningChars > 0 || namesOutputLimit(code, failure?.message))) {
+				budget = Math.min(budget * 2 + 800, ceiling);
+				continue;
+			}
+			throw new EnhanceFailure(code, describeFailure(code, `模型请求失败${failure?.message === undefined ? '' : `：${failure.message}`}`));
+		}
+
+		const normalized = normalizePredictionOutput(text, config.predictMaxChars);
+		if (normalized.text !== null) return normalized;
+		if (normalized.reason === 'skipped' || normalized.reason === 'too_long') return normalized;
+		if (attempt === 0 && (reasoningChars > 0 || finish?.kind === 'max-tokens') && budget < ceiling) {
+			budget = Math.min(budget * 2 + 800, ceiling);
+			continue;
+		}
+		return { text: null, reason: 'empty' };
+	}
+
+	return { text: null, reason: 'empty' };
+}
+
+/**
+ * Predict the user's next prompt after a completed assistant turn.
+ *
+ * Follows OpenAI Codex Composer Predictions semantics:
+ * - strictly turn-bound via `roundKey`;
+ * - skips silently on disabled switch, blank session, running turn, or low-value replies;
+ * - caches per session + round + route so re-clearing the composer never re-bills;
+ * - supports explicit reroll with candidate avoidance and one dedup retry.
+ */
+async function predictNextPrompt(scope, config, payload, requestSignal, lifetime, windowCache, predictCache) {
+	const effective = liveConfig(scope, config);
+	if (effective.predictEnabled !== true) {
+		return { ok: true, suggestion: null, roundKey: '', reason: 'disabled' };
+	}
+	// Predictions depend on reading recent conversation turns; honour the shared
+	// "Use earlier messages" privacy switch strictly before reading session logs.
+	if (effective.referenceContext === false) {
+		return { ok: true, suggestion: null, roundKey: '', reason: 'context_disabled' };
+	}
+	const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId.trim() : '';
+	if (sessionId.length === 0) return failure('BAD_REQUEST', '缺少有效的 sessionId。');
+
+	const session = scope.get('sessions')?.get(sessionId);
+	if (session?.running === true) {
+		return { ok: true, suggestion: null, roundKey: '', reason: 'running' };
+	}
+
+	const route = resolvePredictRoute(scope, sessionId, effective);
+	if (route === undefined) return failure('NO_MODEL', '当前会话未选定模型，无法预测提示词。');
+
+	const signal = AbortSignal.any([requestSignal, lifetime, AbortSignal.timeout(effective.predictTimeoutMs)]);
+	const derived = readDerivedMessages(scope, sessionId);
+	const contextWindow = await resolveContextWindow(scope, route, signal, windowCache);
+	const budget = Math.min(
+		effective.predictHistoryTokenBudget,
+		Number.isFinite(contextWindow) && contextWindow > 0
+			? Math.max(400, Math.floor(contextWindow * HISTORY_WINDOW_SHARE))
+			: effective.predictHistoryTokenBudget,
+	);
+	const extracted = extractPredictionTurns(derived, {
+		maxTokens: budget,
+		maxMessages: effective.predictHistoryMaxMessages,
+		maxMessageChars: effective.predictHistoryMessageChars,
+		estimateTokens,
+	});
+	if (!extracted.eligible) {
+		return { ok: true, suggestion: null, roundKey: '', reason: extracted.reason ?? 'no_turn' };
+	}
+
+	const reroll = payload?.reroll === true;
+	const routeKey = `${route.provider}\u0000${route.model}`;
+	const cached = predictCache.get(sessionId);
+	const rawAvoid = Array.isArray(payload?.avoid)
+		? payload.avoid.filter((item) => typeof item === 'string' && item.trim().length > 0).map((item) => item.trim())
+		: [];
+
+	if (!reroll && rawAvoid.length === 0 && cached !== undefined
+		&& cached.roundKey === extracted.roundKey && cached.routeKey === routeKey) {
+		return {
+			ok: true,
+			suggestion: cached.suggestion,
+			roundKey: cached.roundKey,
+			cached: true,
+			...(cached.suggestion === null ? { reason: cached.reason ?? 'skipped' } : {}),
+			model: { provider: route.provider, model: route.model },
+		};
+	}
+
+	const avoidList = [...rawAvoid];
+	if (reroll && cached !== undefined && cached.roundKey === extracted.roundKey
+		&& typeof cached.suggestion === 'string' && cached.suggestion.length > 0
+		&& !avoidList.includes(cached.suggestion)) {
+		avoidList.push(cached.suggestion);
+	}
+	const avoidFingerprints = new Set(avoidList.map(predictionFingerprint).filter((fp) => fp.length > 0));
+
+	try {
+		let outcome = await generatePrediction(
+			scope, effective, route, extracted.turns, avoidList, signal, windowCache, sessionId,
+		);
+		let dedupRetry = false;
+		if (reroll && outcome.text !== null && avoidFingerprints.has(predictionFingerprint(outcome.text))) {
+			dedupRetry = true;
+			const expandedAvoid = [...avoidList, outcome.text];
+			const retry = await generatePrediction(
+				scope, effective, route, extracted.turns, expandedAvoid, signal, windowCache, sessionId,
+			);
+			if (retry.text !== null && !avoidFingerprints.has(predictionFingerprint(retry.text))) {
+				outcome = retry;
+			} else {
+				outcome = { text: null, reason: 'duplicate' };
+			}
+		}
+
+		if (outcome.text !== null || !reroll) {
+			rememberPrediction(predictCache, sessionId, {
+				roundKey: extracted.roundKey,
+				routeKey,
+				suggestion: outcome.text,
+				reason: outcome.reason,
+			});
+		}
+		return {
+			ok: true,
+			suggestion: outcome.text,
+			roundKey: extracted.roundKey,
+			cached: false,
+			...(dedupRetry ? { dedupRetry: true } : {}),
+			...(outcome.text === null ? { reason: outcome.reason ?? 'skipped' } : {}),
+			model: { provider: route.provider, model: route.model },
+		};
+	} catch (error) {
+		if (signal.aborted) {
+			const timedOut = signal.reason?.name === 'TimeoutError';
+			return failure(
+				timedOut ? 'TIMEOUT' : 'ABORTED',
+				timedOut ? `预测超过 ${Math.round(effective.predictTimeoutMs / 1000)} 秒已停止。` : '预测已取消。',
+			);
+		}
+		if (error instanceof EnhanceFailure) return failure(error.code, error.message);
+		return failure('INTERNAL', `预测失败：${error?.message ?? '未知错误'}。`);
+	}
+}
+
+/** Decode the Web prediction endpoint, then run the Codex-style predictor. */
+async function handlePredict(scope, config, request, lifetime, windowCache, predictCache) {
+	let payload;
+	try {
+		const contentType = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+		if (contentType !== 'application/json') return fail('BAD_REQUEST', '预测接口只接受 JSON 请求。');
+		payload = await request.json();
+	} catch {
+		return fail('BAD_REQUEST', '预测请求不是有效的 JSON。');
+	}
+	return Response.json(await predictNextPrompt(scope, config, payload, request.signal, lifetime, windowCache, predictCache));
+}
+
 /** Decode the existing Web endpoint, then run the shared rewrite pipeline. */
 async function handle(scope, config, request, lifetime, windowCache) {
 	let payload;
@@ -1714,7 +2032,7 @@ const SETTINGS_PATH = '/api/prompt-enhance/settings';
 const CONTEXT_STATUS_PATH = '/api/prompt-enhance/context-status';
 
 /** The row config keys the settings page may write. */
-const SETTING_KEYS = Object.freeze(['customRules', 'enhanceProvider', 'enhanceModel', 'useCustomModel', 'referenceImages', 'referenceFiles', 'referenceContext', 'shortcutEnabled', 'ruleShortcut', 'ruleShortcutEnabled', 'ruleSet']);
+const SETTING_KEYS = Object.freeze(['customRules', 'enhanceProvider', 'enhanceModel', 'useCustomModel', 'referenceImages', 'referenceFiles', 'referenceContext', 'shortcutEnabled', 'ruleShortcut', 'ruleShortcutEnabled', 'ruleSet', 'predictEnabled', 'predictUseCustomModel', 'predictProvider', 'predictModel']);
 
 /**
  * The namespace the settings service expects for this plugin.
@@ -1935,6 +2253,10 @@ function readPreferences(ctx, config) {
 		ruleShortcutEnabled: source.ruleShortcutEnabled !== false,
 		ruleSet: isRuleSelection(source.ruleSet) ? source.ruleSet : RULE_SET_LEGACY,
 		customRules: typeof source.customRules === 'string' ? source.customRules : DEFAULTS.customRules,
+		predictEnabled: source.predictEnabled === true,
+		predictUseCustomModel: source.predictUseCustomModel === true,
+		predictProvider: optionalString(source.predictProvider, ''),
+		predictModel: optionalString(source.predictModel, ''),
 	};
 }
 
@@ -2009,7 +2331,7 @@ async function handleSettings(ctx, config, request) {
 		return fail('BAD_REQUEST', '设置请求不是有效的 JSON。');
 	}
 	const patch = {};
-	const BOOLEAN_KEYS = new Set(['useCustomModel', 'referenceImages', 'referenceFiles', 'referenceContext', 'shortcutEnabled', 'ruleShortcutEnabled']);
+	const BOOLEAN_KEYS = new Set(['useCustomModel', 'referenceImages', 'referenceFiles', 'referenceContext', 'shortcutEnabled', 'ruleShortcutEnabled', 'predictEnabled', 'predictUseCustomModel']);
 	for (const key of SETTING_KEYS) {
 		if (payload?.[key] === undefined) continue;
 		if (key === 'customRules') {
@@ -2116,6 +2438,8 @@ export function apply(ctx, rawConfig) {
 	// Model context windows change only when the route changes, so one memo per
 	// plugin lifetime is enough; it dies with the plugin.
 	const windowCache = new Map();
+	// Turn-bound next-prompt predictions, bounded to PREDICT_CACHE_LIMIT sessions.
+	const predictCache = new Map();
 	ctx.effect(() => () => lifetime.abort(), 'dsh-prompt-rewriter: cancel in-flight requests on unload');
 	ctx.effect(
 		() =>
@@ -2150,6 +2474,16 @@ export function apply(ctx, rawConfig) {
 					fetch: (request) => handle(scope, config, request, lifetime.signal, windowCache),
 				}),
 			'dsh-prompt-rewriter: exact enhancement route',
+		);
+		scope.effect(
+			() =>
+				scope.connection.fetch.register({
+					path: PREDICT_PATH,
+					methods: ['POST'],
+					requestBody: 'buffered',
+					fetch: (request) => handlePredict(scope, config, request, lifetime.signal, windowCache, predictCache),
+				}),
+			'dsh-prompt-rewriter: next-prompt prediction route',
 		);
 	});
 	ctx.inject(['llm', 'dshGo'], (scope) => {

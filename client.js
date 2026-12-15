@@ -484,6 +484,32 @@ window.__ModuleLoader__.load({
 			'.dsh-pe-reset:disabled{opacity:.45;cursor:default}',
 			'.dsh-pe-settingsError{margin:8px 0 0;color:var(--dsw-alias-state-error-primary);',
 			'font-size:12px;line-height:18px;overflow-wrap:break-word}',
+			// ---- Codex-style composer predictions --------------------------------
+			'[data-composer-placeholder][data-pe-pred-hidden="true"]{visibility:hidden!important}',
+			'.dsh-pe_predLayer{position:absolute;inset:0;pointer-events:none;z-index:3;overflow:hidden}',
+			'.dsh-pe_predText{position:absolute;box-sizing:border-box;white-space:pre-wrap;overflow-wrap:anywhere;',
+			'word-break:break-word;color:var(--dsw-alias-label-tertiary,rgba(138,143,152,.78));',
+			'opacity:.86;pointer-events:none;user-select:none}',
+			'.dsh-pe_predActions{display:inline-flex;align-items:center;gap:4px;margin-inline-start:8px;',
+			'vertical-align:baseline;pointer-events:none}',
+			'.dsh-pe_predKey{display:inline-flex;align-items:center;padding:0 5px;height:18px;',
+			'border:1px solid var(--dsw-alias-border-l2,rgba(138,143,152,.35));border-radius:4px;',
+			'font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);',
+			'font-size:10px;line-height:16px;letter-spacing:0;',
+			'color:var(--dsw-alias-label-secondary,rgba(138,143,152,.9));',
+			'background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08));white-space:nowrap;user-select:none}',
+			'.dsh-pe_predReroll{pointer-events:auto;box-sizing:border-box;display:inline-flex;',
+			'align-items:center;justify-content:center;width:18px;height:18px;padding:0;',
+			'border:1px solid var(--dsw-alias-border-l2,rgba(138,143,152,.35));border-radius:4px;',
+			'background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08));',
+			'color:var(--dsw-alias-label-secondary,rgba(138,143,152,.9));font-size:11px;line-height:1;',
+			'cursor:pointer;vertical-align:middle;',
+			'transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease}',
+			'.dsh-pe_predReroll:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.1));',
+			'color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-selected,currentColor)}',
+			'.dsh-pe_predReroll:focus-visible{outline:2px solid var(--dsw-alias-brand-primary-new-colorprimary-new-color,#4176e6);outline-offset:1px}',
+			'.dsh-pe_predReroll:disabled{opacity:.5;cursor:progress}',
+			'.dsh-pe_predSr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}',
 		]
 			.join('')
 			.replace(/__TWIST_STATIC__/gu, TWIST_STATIC_MASK);
@@ -737,6 +763,46 @@ window.__ModuleLoader__.load({
 			const markHostFire = () => { lastHostFire = Date.now(); };
 			const hostFiredRecently = (windowMs = 400) => lastHostFire !== 0 && Date.now() - lastHostFire < windowMs;
 
+			// Live preference & per-session turn cache for Codex-style composer predictions.
+			// Opt-in (off by default) and strictly gated by `referenceContext` so turning
+			// off "Use earlier messages" immediately silences background predictions too.
+			let predictAllowed = false;
+			let referenceContextAllowed = true;
+			const predictListeners = new Set();
+			const notifyPredict = () => {
+				const active = predictAllowed && referenceContextAllowed;
+				for (const listener of [...predictListeners]) listener(active);
+			};
+			const setPredictEnabled = (enabled) => {
+				const next = enabled === true;
+				if (predictAllowed === next) return;
+				predictAllowed = next;
+				notifyPredict();
+			};
+			const setReferenceContext = (enabled) => {
+				const next = enabled !== false;
+				if (referenceContextAllowed === next) return;
+				referenceContextAllowed = next;
+				notifyPredict();
+			};
+			const predictEnabled = () => predictAllowed && referenceContextAllowed;
+			const subscribePredict = (listener) => {
+				predictListeners.add(listener);
+				return () => predictListeners.delete(listener);
+			};
+			const predictEntries = new Map();
+			const getPrediction = (sessionId) => predictEntries.get(sessionId) ?? null;
+			const setPrediction = (sessionId, entry) => {
+				if (entry === null || entry === undefined) {
+					predictEntries.delete(sessionId);
+					return;
+				}
+				if (predictEntries.has(sessionId)) predictEntries.delete(sessionId);
+				else if (predictEntries.size >= 32) predictEntries.delete(predictEntries.keys().next().value);
+				predictEntries.set(sessionId, entry);
+			};
+			const clearPrediction = (sessionId) => { predictEntries.delete(sessionId); };
+
 			return {
 				snapshot, subscribe, ensure, patch, clear,
 				attach, triggerFor, activeTrigger,
@@ -745,6 +811,8 @@ window.__ModuleLoader__.load({
 				setRuleShortcut, ruleShortcut,
 				setRuleShortcutEnabled, ruleShortcutEnabled,
 				markHostFire, hostFiredRecently,
+				setPredictEnabled, setReferenceContext, predictEnabled, subscribePredict,
+				getPrediction, setPrediction, clearPrediction,
 				get tasks() { return tasks; },
 			};
 		}
@@ -1202,7 +1270,11 @@ window.__ModuleLoader__.load({
 						const allowed = settings?.ok === true && settings.values?.shortcutEnabled !== false;
 						taskStore.setShortcutEnabled(allowed);
 						taskStore.setRuleShortcutEnabled(settings?.ok === true && settings.values?.ruleShortcutEnabled !== false);
-						if (settings?.ok === true) taskStore.setRuleShortcut(settings.values?.ruleShortcut);
+						if (settings?.ok === true) {
+							taskStore.setRuleShortcut(settings.values?.ruleShortcut);
+							taskStore.setReferenceContext(switchOn);
+							taskStore.setPredictEnabled(settings.values?.predictEnabled === true);
+						}
 						if (settings?.ok === true) setRuleChoices(buildRuleChoices(settings.values, t));
 					} catch (error) {
 						// An unreachable route means "we cannot promise context"; showing no dot
@@ -2389,7 +2461,817 @@ window.__ModuleLoader__.load({
 			'settings.shortcutEnabled': 'shortcut',
 			'settings.ruleShortcut': 'ruleShortcut',
 			'settings.ruleShortcutEnabled': 'ruleShortcut',
+			'settings.predictEnabled': 'predictEnabled',
+			'settings.predictUseCustomModel': 'predictModel',
+			'settings.predictModel': 'predictModel',
 		};
+
+		// ---- Codex-style composer predictions ----------------------------------
+		const PREDICT_PATH = '/api/prompt-enhance/predict';
+		const PREDICT_SETTLE_MS = 350;
+
+		/** Whether a DOM node is laid out and visible inside the viewport. */
+		function isNodeVisible(node) {
+			if (node === null || node === undefined) return false;
+			try {
+				if (typeof node.getBoundingClientRect === 'function') {
+					const rect = node.getBoundingClientRect();
+					if (rect.width <= 0 && rect.height <= 0) return false;
+				}
+				if (typeof getComputedStyle === 'function') {
+					const cs = getComputedStyle(node);
+					if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+				}
+			} catch {
+				// Non-browser test DOMs have no layout engine; treat as visible.
+			}
+			return true;
+		}
+
+		/**
+		 * Locate the Lexical composer input belonging to THIS session.
+		 *
+		 * Walking up from the dock anchor inside `[data-composer-card]` isolates
+		 * split panes and side chats from each other before falling back to the
+		 * session-scoped selector and then the single visible composer.
+		 */
+		function findComposerEditor(sessionId, anchorNode) {
+			if (typeof document === 'undefined') return null;
+			try {
+				if (anchorNode !== null && anchorNode !== undefined) {
+					const card = typeof anchorNode.closest === 'function' ? anchorNode.closest('[data-composer-card]') : null;
+					const fromCard = card && typeof card.querySelector === 'function'
+						? card.querySelector('[data-composer-input]')
+						: null;
+					if (fromCard !== null) return fromCard;
+					let cur = anchorNode.parentElement;
+					for (let depth = 0; depth < 6 && cur !== null && cur !== undefined; depth += 1) {
+						if (typeof cur.querySelector === 'function') {
+							const candidate = cur.querySelector('[data-composer-input]');
+							if (candidate !== null) return candidate;
+						}
+						cur = cur.parentElement;
+					}
+				}
+				if (typeof sessionId === 'string' && sessionId.length > 0 && typeof document.querySelector === 'function') {
+					const escaped = sessionId.replace(/["\\]/gu, '\\$&');
+					const scoped = document.querySelector(`[data-conversation-session="${escaped}"] [data-composer-input]`);
+					if (scoped !== null) return scoped;
+				}
+				if (typeof document.querySelectorAll === 'function') {
+					const all = Array.from(document.querySelectorAll('[data-composer-input]'));
+					const visible = all.find(isNodeVisible);
+					if (visible !== undefined) return visible;
+					if (all.length > 0) return all[0];
+				}
+				if (typeof document.querySelector === 'function') {
+					return document.querySelector('[data-composer-input]');
+				}
+			} catch {
+				// Defensive against stripped DOM harnesses.
+			}
+			return null;
+		}
+
+		/** Whether the composer DOM itself holds no typed characters or decorators. */
+		function isEditorDomEmpty(editor) {
+			if (editor === null || editor === undefined) return true;
+			try {
+				const raw = typeof editor.textContent === 'string' ? editor.textContent : '';
+				if (raw.replace(/[\r\n\u200b\u00a0]/gu, '').trim().length > 0) return false;
+				if (typeof editor.querySelector === 'function') {
+					const media = editor.querySelector('img, video, canvas, [data-lexical-decorator], [data-composer-chip], [data-composer-command]');
+					if (media !== null) return false;
+				}
+			} catch {
+				return true;
+			}
+			return true;
+		}
+
+		/** Whether a menu, slash/mention popup, rule picker or modal currently owns Tab/Esc. */
+		function hasOpenComposerPopup() {
+			if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
+			try {
+				const popups = document.querySelectorAll('[role="listbox"], [role="menu"], .dsh-pe_ruleMenu, [role="dialog"], [aria-modal="true"]');
+				for (const node of popups) {
+					if (isNodeVisible(node)) return true;
+				}
+			} catch {
+				return false;
+			}
+			return false;
+		}
+
+		/** Whether the keyboard event belongs strictly to this session's composer. */
+		function isEventInComposer(editor, sessionId, event) {
+			if (typeof document === 'undefined' || editor === null || editor === undefined) return false;
+			const belongsToOtherSession = (node) => {
+				if (node === null || node === undefined || typeof node.closest !== 'function') return false;
+				const scope = node.closest('[data-conversation-session]');
+				const id = scope?.getAttribute?.('data-conversation-session');
+				return typeof id === 'string' && id.length > 0 && id !== sessionId;
+			};
+			const active = document.activeElement ?? null;
+			const target = event?.target ?? null;
+			if (belongsToOtherSession(active) || belongsToOtherSession(target)) return false;
+
+			const inEditor = (node) => node !== null
+				&& (node === editor || (typeof editor.contains === 'function' && editor.contains(node)));
+			if (inEditor(active) || inEditor(target)) return true;
+
+			const isInteractive = (node) => {
+				if (node === null || node === undefined) return false;
+				const tag = String(node.tagName ?? '').toUpperCase();
+				if (/^(BUTTON|INPUT|TEXTAREA|SELECT|A)$/u.test(tag)) return true;
+				const role = typeof node.getAttribute === 'function' ? node.getAttribute('role') : null;
+				return role === 'button' || role === 'link' || role === 'tab' || role === 'switch' || role === 'menuitem';
+			};
+			const isTextEntry = (node) => {
+				if (node === null || node === undefined) return false;
+				const tag = String(node.tagName ?? '').toUpperCase();
+				return node.isContentEditable === true || /^(INPUT|TEXTAREA|SELECT)$/u.test(tag);
+			};
+			if (isInteractive(active) || isInteractive(target)) return false;
+			if (isTextEntry(active) || isTextEntry(target)) return false;
+
+			const card = typeof editor.closest === 'function' ? editor.closest('[data-composer-card]') : null;
+			if (card !== null && typeof card.contains === 'function') {
+				return (active !== null && card.contains(active)) || (target !== null && card.contains(target));
+			}
+			// Never intercept Tab / Esc / Alt+ArrowDown when focus rests outside this
+			// session's composer (e.g. on document.body, sidebar, or another pane).
+			return false;
+		}
+
+		/**
+		 * View-only inline ghost layer mounted inside the composer's `.grow` container.
+		 *
+		 * Never touches Lexical's DOM children or document state. Copies computed
+		 * typography and padding directly from `[data-composer-input]`, hides the
+		 * sibling `[data-composer-placeholder]` while active, and restores every
+		 * touched style and attribute on `clear()`.
+		 */
+		function createGhostLayer() {
+			let host = null;
+			let textEl = null;
+			let textNode = null;
+			let rerollBtn = null;
+			let input = null;
+			let container = null;
+			let placeholder = null;
+			let savedMinHeight = '';
+			let appliedMinHeight = '';
+			let baseMinHeight = 0;
+			let savedPosition = '';
+			let positioned = false;
+			let rerollCallback = null;
+
+			const clear = () => {
+				if (host !== null) {
+					try { host.remove(); } catch {}
+					host = null;
+				}
+				textEl = null;
+				textNode = null;
+				rerollBtn = null;
+				if (placeholder !== null) {
+					try { placeholder.removeAttribute('data-pe-pred-hidden'); } catch {}
+					placeholder = null;
+				}
+				if (input !== null) {
+					try {
+						if (input.style && input.style.minHeight === appliedMinHeight) {
+							input.style.minHeight = savedMinHeight;
+						}
+					} catch {}
+					input = null;
+				}
+				if (positioned && container !== null) {
+					try {
+						if (container.style && container.style.position === 'relative') {
+							container.style.position = savedPosition;
+						}
+					} catch {}
+				}
+				container = null;
+				positioned = false;
+				savedMinHeight = '';
+				appliedMinHeight = '';
+				baseMinHeight = 0;
+				rerollCallback = null;
+			};
+
+			const hidePlaceholder = () => {
+				if (container === null || typeof container.querySelector !== 'function') return;
+				const next = container.querySelector('[data-composer-placeholder]');
+				if (next !== placeholder) {
+					if (placeholder !== null) {
+						try { placeholder.removeAttribute('data-pe-pred-hidden'); } catch {}
+					}
+					placeholder = next;
+				}
+				if (placeholder !== null && typeof placeholder.setAttribute === 'function') {
+					placeholder.setAttribute('data-pe-pred-hidden', 'true');
+				}
+			};
+
+			const layout = () => {
+				if (input === null || textEl === null) return;
+				try {
+					const cs = typeof getComputedStyle === 'function' ? getComputedStyle(input) : null;
+					const px = (value) => Number.parseFloat(value) || 0;
+					if (cs !== null && textEl.style) {
+						const padLeft = px(cs.paddingLeft);
+						const padRight = px(cs.paddingRight);
+						const padTop = px(cs.paddingTop);
+						const borderLeft = px(cs.borderLeftWidth);
+						const borderTop = px(cs.borderTopWidth);
+						const width = Math.max(0, (input.clientWidth || 0) - padLeft - padRight);
+						Object.assign(textEl.style, {
+							left: `${(input.offsetLeft || 0) + borderLeft + padLeft}px`,
+							top: `${(input.offsetTop || 0) + borderTop + padTop}px`,
+							...(width > 0 ? { width: `${width}px` } : { right: `${padRight}px` }),
+							fontFamily: cs.fontFamily,
+							fontSize: cs.fontSize,
+							fontWeight: cs.fontWeight,
+							fontStyle: cs.fontStyle,
+							lineHeight: cs.lineHeight,
+							letterSpacing: cs.letterSpacing,
+							textAlign: cs.textAlign,
+							direction: cs.direction,
+						});
+						if (typeof textEl.getBoundingClientRect === 'function') {
+							const rectHeight = textEl.getBoundingClientRect().height;
+							if (rectHeight > 0) {
+								const padding = cs.boxSizing === 'border-box'
+									? padTop + px(cs.paddingBottom) + borderTop + px(cs.borderBottomWidth)
+									: 0;
+								const needed = Math.ceil(rectHeight + padding);
+								appliedMinHeight = `${Math.max(baseMinHeight, needed)}px`;
+								if (input.style && input.style.minHeight !== appliedMinHeight) {
+									input.style.minHeight = appliedMinHeight;
+								}
+							}
+						}
+					}
+				} catch {
+					// Layout metrics are optional in headless DOM stubs.
+				}
+			};
+
+			const show = (target, text, options) => {
+				if (target === null || target === undefined || typeof document === 'undefined' || typeof document.createElement !== 'function') {
+					clear();
+					return false;
+				}
+				const grow = target.parentElement;
+				if (grow === null || grow === undefined || typeof grow.appendChild !== 'function') {
+					clear();
+					return false;
+				}
+				rerollCallback = typeof options?.onReroll === 'function' ? options.onReroll : null;
+				const sameMount = host !== null && host.isConnected !== false && input === target && container === grow;
+				if (sameMount && textNode !== null) {
+					if (textNode.nodeValue !== text) textNode.nodeValue = text;
+					if (rerollBtn !== null) {
+						rerollBtn.disabled = options?.rerolling === true;
+						rerollBtn.textContent = options?.rerolling === true ? '…' : '↻';
+					}
+					hidePlaceholder();
+					layout();
+					return true;
+				}
+				clear();
+				rerollCallback = typeof options?.onReroll === 'function' ? options.onReroll : null;
+				input = target;
+				container = grow;
+				try {
+					const cs = typeof getComputedStyle === 'function' ? getComputedStyle(target) : null;
+					savedMinHeight = target.style?.minHeight ?? '';
+					baseMinHeight = cs ? (Number.parseFloat(cs.minHeight) || 0) : 0;
+					const growCs = typeof getComputedStyle === 'function' ? getComputedStyle(grow) : null;
+					savedPosition = grow.style?.position ?? '';
+					positioned = growCs !== null && growCs.position === 'static';
+					if (positioned && grow.style) grow.style.position = 'relative';
+				} catch {
+					positioned = false;
+				}
+
+				host = document.createElement('div');
+				host.className = 'dsh-pe_predLayer';
+				host.setAttribute?.('data-pe-pred-layer', 'true');
+				host.setAttribute?.('aria-hidden', 'true');
+
+				textEl = document.createElement('div');
+				textEl.className = 'dsh-pe_predText';
+				textEl.setAttribute?.('data-pe-pred-text', 'true');
+				textNode = typeof document.createTextNode === 'function'
+					? document.createTextNode(text)
+					: { nodeValue: text };
+				if (typeof textEl.appendChild === 'function' && typeof document.createTextNode === 'function') {
+					textEl.appendChild(textNode);
+				} else {
+					textEl.textContent = text;
+				}
+
+				const actions = document.createElement('span');
+				actions.className = 'dsh-pe_predActions';
+
+				const keyEl = document.createElement('span');
+				keyEl.className = 'dsh-pe_predKey';
+				keyEl.textContent = options?.tabLabel ?? 'Tab';
+				actions.appendChild?.(keyEl);
+
+				if (rerollCallback !== null) {
+					rerollBtn = document.createElement('button');
+					rerollBtn.type = 'button';
+					rerollBtn.className = 'dsh-pe_predReroll';
+					rerollBtn.tabIndex = -1;
+					rerollBtn.disabled = options?.rerolling === true;
+					rerollBtn.textContent = options?.rerolling === true ? '…' : '↻';
+					if (typeof options?.rerollLabel === 'string') {
+						rerollBtn.setAttribute?.('aria-label', options.rerollLabel);
+						rerollBtn.title = options.rerollLabel;
+					}
+					rerollBtn.addEventListener?.('mousedown', (event) => {
+						event.preventDefault();
+						event.stopPropagation();
+					});
+					rerollBtn.addEventListener?.('click', (event) => {
+						event.preventDefault();
+						event.stopPropagation();
+						if (typeof rerollCallback === 'function') rerollCallback();
+					});
+					actions.appendChild?.(rerollBtn);
+				}
+
+				textEl.appendChild?.(actions);
+				host.appendChild?.(textEl);
+				grow.appendChild(host);
+				hidePlaceholder();
+				layout();
+				return true;
+			};
+
+			return {
+				show,
+				layout,
+				clear,
+				isActive: () => host !== null && host.isConnected !== false,
+			};
+		}
+
+		/**
+		 * Codex-style composer prediction controller, mounted in `conversation.composer.dock`.
+		 *
+		 * Lifecycle:
+		 * 1. Watches the session's `running` state; when an assistant turn finishes
+		 *    (`running: true -> false`), waits PREDICT_SETTLE_MS and asks the Host
+		 *    for a single next-prompt prediction bound to that turn.
+		 * 2. Renders the prediction inline as subdued ghost text inside the empty
+		 *    composer without touching Lexical's document.
+		 * 3. `Tab` accepts the ghost text into the draft (never auto-sends); `Esc`
+		 *    dismisses it for the current turn; typing hides it and clearing the
+		 *    draft restores the cached suggestion; `↻` or `Alt+↓` requests another.
+		 */
+		function PredictionControl(props) {
+			const { sessionId, useInput, inputActions, t } = props;
+			const useSessionHook = typeof props.useSession === 'function'
+				? props.useSession
+				: () => props.session ?? null;
+			const useStatusHook = typeof props.useSessionStatus === 'function'
+				? props.useSessionStatus
+				: () => undefined;
+			const sessionSnap = useSessionHook((value) => (value === undefined || value === null
+				? null
+				: { running: value.running === true, blank: value.blank === true, removed: value.removed === true }));
+			const statusRunning = useStatusHook((value) => (value && typeof value.get === 'function'
+				? value.get(sessionId)?.running === true
+				: false));
+
+			const running = sessionSnap?.running === true || statusRunning === true;
+			const blank = sessionSnap?.blank === true;
+			const removed = sessionSnap?.removed === true;
+
+			const draft = useInput((state) => (typeof state?.draft === 'string' ? state.draft : ''));
+			const attachmentCount = useInput((state) => (Array.isArray(state?.attachmentIds) ? state.attachmentIds.length : 0));
+			const occurrenceCount = useInput((state) => (Array.isArray(state?.occurrences) ? state.occurrences.length : 0));
+			const claimToken = useInput((state) => state?.claim?.token ?? null);
+
+			const [enabled, setEnabled] = useState(() => taskStore.predictEnabled());
+			const [entry, setEntry] = useState(() => taskStore.getPrediction(sessionId));
+			const [rerolling, setRerolling] = useState(false);
+			const [typedMask, setTypedMask] = useState(false);
+			const [, bumpTick] = useState(0);
+
+			const anchorRef = useRef(null);
+			const layerRef = useRef(null);
+			if (layerRef.current === null) layerRef.current = createGhostLayer();
+			const ghostLayer = layerRef.current;
+
+			const prevRef = useRef({ sessionId, running });
+			const controllerRef = useRef(null);
+			const settleTimerRef = useRef(null);
+			const pendingTurnRef = useRef(false);
+			const composingRef = useRef(false);
+			const composingAtRef = useRef(0);
+			const lastDraftRef = useRef(draft);
+
+			// Clear optimistic keystroke mask once the store confirms the draft is empty.
+			if (lastDraftRef.current !== draft) {
+				lastDraftRef.current = draft;
+				if (draft === '' && typedMask) setTypedMask(false);
+			}
+
+			const isComposing = () => {
+				if (!composingRef.current) return false;
+				if (Date.now() - composingAtRef.current < 5000) return true;
+				composingRef.current = false;
+				return false;
+			};
+
+			const cancelPending = useCallback(() => {
+				if (settleTimerRef.current !== null) {
+					clearTimeout(settleTimerRef.current);
+					settleTimerRef.current = null;
+				}
+				if (controllerRef.current !== null) {
+					controllerRef.current.abort();
+					controllerRef.current = null;
+				}
+				setRerolling(false);
+			}, []);
+
+			// Live toggle sync from SettingsSection + initial settings read on mount.
+			useEffect(() => taskStore.subscribePredict((next) => {
+				setEnabled(next);
+				if (!next) {
+					cancelPending();
+					ghostLayer.clear();
+				}
+			}), [cancelPending, ghostLayer]);
+
+			useEffect(() => {
+				let cancelled = false;
+				(async () => {
+					try {
+						const response = await fetch('/api/prompt-enhance/settings?scope=composer', { credentials: 'same-origin' });
+						if (cancelled || !response.ok) return;
+						const body = await response.json();
+						if (cancelled || body?.ok !== true) return;
+						const predictOn = body.values?.predictEnabled === true;
+						const contextOn = body.values?.referenceContext !== false;
+						taskStore.setReferenceContext(contextOn);
+						taskStore.setPredictEnabled(predictOn);
+						setEnabled(predictOn && contextOn);
+					} catch {
+						// Keep existing in-memory default on transient fetch failures.
+					}
+				})();
+				return () => { cancelled = true; };
+			}, [sessionId]);
+
+			const storeDraftEmpty = draft === '' && attachmentCount === 0 && occurrenceCount === 0 && claimToken === null;
+
+			const latestRef = useRef(null);
+			latestRef.current = {
+				sessionId, enabled, running, blank, removed,
+				storeDraftEmpty, typedMask, entry, rerolling, inputActions,
+			};
+
+			const requestPrediction = useCallback(async (isReroll) => {
+				const snap = latestRef.current;
+				if (!snap || !snap.enabled || !snap.sessionId || snap.running || snap.blank || snap.removed) return;
+				const currentEntry = snap.entry;
+				const avoid = isReroll && currentEntry !== null && Array.isArray(currentEntry.candidates)
+					? currentEntry.candidates.slice(-5)
+					: [];
+
+				cancelPending();
+				const controller = new AbortController();
+				controllerRef.current = controller;
+				if (isReroll) setRerolling(true);
+
+				try {
+					const response = await fetch(PREDICT_PATH, {
+						method: 'POST',
+						credentials: 'same-origin',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({
+							sessionId: snap.sessionId,
+							...(isReroll ? { reroll: true, avoid } : {}),
+						}),
+						signal: controller.signal,
+					});
+					if (controllerRef.current !== controller || controller.signal.aborted) return;
+					if (!response.ok) return;
+					const body = await response.json();
+					if (controllerRef.current !== controller || controller.signal.aborted) return;
+					controllerRef.current = null;
+					setRerolling(false);
+
+					if (body?.ok !== true) return;
+					const suggestion = typeof body.suggestion === 'string' ? body.suggestion.trim() : '';
+					if (suggestion.length === 0) {
+						// On reroll, keep the previous suggestion visible rather than vanishing.
+						if (!isReroll) {
+							taskStore.clearPrediction(snap.sessionId);
+							setEntry(null);
+						}
+						return;
+					}
+					const roundKey = typeof body.roundKey === 'string' ? body.roundKey : '';
+					const prevCandidates = isReroll && currentEntry !== null && currentEntry.roundKey === roundKey
+						&& Array.isArray(currentEntry.candidates)
+						? currentEntry.candidates
+						: [];
+					const candidates = prevCandidates.includes(suggestion)
+						? prevCandidates
+						: [...prevCandidates, suggestion];
+					const nextEntry = { roundKey, suggestion, candidates, dismissed: false };
+					taskStore.setPrediction(snap.sessionId, nextEntry);
+					setEntry(nextEntry);
+				} catch {
+					if (controllerRef.current === controller) {
+						controllerRef.current = null;
+						setRerolling(false);
+					}
+				}
+			}, [cancelPending]);
+
+			// Trigger prediction after a completed assistant turn (running: true -> false).
+			useEffect(() => {
+				const prior = prevRef.current;
+				prevRef.current = { sessionId, running };
+				const switched = prior.sessionId !== sessionId;
+
+				if (switched) {
+					cancelPending();
+					pendingTurnRef.current = false;
+					composingRef.current = false;
+					setTypedMask(false);
+					ghostLayer.clear();
+					setEntry(taskStore.getPrediction(sessionId));
+					return;
+				}
+				if (!enabled || removed || blank) {
+					cancelPending();
+					pendingTurnRef.current = false;
+					ghostLayer.clear();
+					return;
+				}
+				if (running) {
+					// A new turn started: invalidate the previous turn's prediction immediately.
+					cancelPending();
+					pendingTurnRef.current = false;
+					taskStore.clearPrediction(sessionId);
+					setEntry(null);
+					ghostLayer.clear();
+					return;
+				}
+				if (prior.running && !running) {
+					taskStore.clearPrediction(sessionId);
+					setEntry(null);
+					if (!storeDraftEmpty) {
+						// User drafted while assistant was running; remember to predict if they clear it.
+						pendingTurnRef.current = true;
+						return;
+					}
+					pendingTurnRef.current = false;
+					cancelPending();
+					settleTimerRef.current = setTimeout(() => {
+						settleTimerRef.current = null;
+						const cur = latestRef.current;
+						if (!cur || cur.sessionId !== sessionId || !cur.enabled || cur.running || cur.blank || cur.removed) return;
+						if (!cur.storeDraftEmpty || cur.typedMask || isComposing()) return;
+						const ed = findComposerEditor(sessionId, anchorRef.current);
+						if (!isEditorDomEmpty(ed)) return;
+						requestPrediction(false);
+					}, PREDICT_SETTLE_MS);
+				}
+			}, [sessionId, running, blank, removed, enabled, storeDraftEmpty, cancelPending, ghostLayer, requestPrediction]);
+
+			// If a turn finished while a draft was present and the user later clears the draft,
+			// fetch the deferred prediction once.
+			useEffect(() => {
+				if (!pendingTurnRef.current || !enabled || running || blank || removed || !storeDraftEmpty || typedMask) return;
+				if (isComposing()) return;
+				const ed = findComposerEditor(sessionId, anchorRef.current);
+				if (!isEditorDomEmpty(ed)) return;
+				pendingTurnRef.current = false;
+				requestPrediction(false);
+			}, [sessionId, enabled, running, blank, removed, storeDraftEmpty, typedMask, requestPrediction]);
+
+			// Cleanup on unmount.
+			useEffect(() => () => {
+				cancelPending();
+				ghostLayer.clear();
+			}, [cancelPending, ghostLayer]);
+
+			const editorNow = findComposerEditor(sessionId, anchorRef.current);
+			const active = enabled
+				&& !running
+				&& !blank
+				&& !removed
+				&& storeDraftEmpty
+				&& !typedMask
+				&& !isComposing()
+				&& entry !== null
+				&& entry.dismissed !== true
+				&& typeof entry.suggestion === 'string'
+				&& entry.suggestion.length > 0
+				&& isEditorDomEmpty(editorNow);
+
+			const dismissPrediction = useCallback(() => {
+				cancelPending();
+				ghostLayer.clear();
+				const cur = latestRef.current;
+				if (cur?.entry !== null && cur?.entry !== undefined && cur.sessionId) {
+					const next = { ...cur.entry, dismissed: true };
+					taskStore.setPrediction(cur.sessionId, next);
+					setEntry(next);
+				}
+			}, [cancelPending, ghostLayer]);
+
+			const acceptPrediction = useCallback(() => {
+				const cur = latestRef.current;
+				if (!cur || !cur.entry || cur.entry.dismissed || !cur.entry.suggestion) return false;
+				const actions = cur.inputActions;
+				const text = String(cur.entry.suggestion ?? '').replace(/[\uE100-\uE11D\uFFFC]/gu, '').trim();
+				if (text.length === 0) return false;
+				let accepted = false;
+				if (typeof actions?.insertText === 'function') {
+					const insertion = typeof actions.captureInsertion === 'function' ? actions.captureInsertion() : undefined;
+					accepted = actions.insertText(text, insertion) === true;
+				}
+				if (!accepted && typeof actions?.setDraft === 'function') {
+					actions.setDraft(text);
+					accepted = true;
+				}
+				if (!accepted) return false;
+				dismissPrediction();
+				const ed = findComposerEditor(cur.sessionId, anchorRef.current);
+				try { ed?.focus?.(); } catch {}
+				return true;
+			}, [dismissPrediction]);
+
+			const rerollPrediction = useCallback(() => {
+				const cur = latestRef.current;
+				if (!cur || cur.rerolling || !cur.enabled || cur.running) return;
+				requestPrediction(true);
+			}, [requestPrediction]);
+
+			// Paint & keep the view-only inline ghost layer aligned while active.
+			useEffect(() => {
+				if (!active) {
+					ghostLayer.clear();
+					return undefined;
+				}
+				const target = findComposerEditor(sessionId, anchorRef.current);
+				if (target === null) return undefined;
+				const renderOptions = {
+					tabLabel: t('predict.tab'),
+					rerollLabel: t('predict.reroll'),
+					rerolling,
+					onReroll: rerollPrediction,
+				};
+				ghostLayer.show(target, entry.suggestion, renderOptions);
+
+				let frame = null;
+				const sync = () => {
+					if (frame !== null) return;
+					const scheduleFn = typeof requestAnimationFrame === 'function'
+						? requestAnimationFrame
+						: (fn) => setTimeout(fn, 16);
+					frame = scheduleFn(() => {
+						frame = null;
+						const ed = findComposerEditor(sessionId, anchorRef.current);
+						if (ed === null || !isEditorDomEmpty(ed) || isComposing()) {
+							ghostLayer.clear();
+							return;
+						}
+						ghostLayer.show(ed, entry.suggestion, renderOptions);
+					});
+				};
+				let ro = null;
+				if (typeof ResizeObserver === 'function') {
+					ro = new ResizeObserver(sync);
+					try {
+						ro.observe(target);
+						if (target.parentElement) ro.observe(target.parentElement);
+					} catch {}
+				}
+				if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+					window.addEventListener('resize', sync);
+				}
+				return () => {
+					if (frame !== null) {
+						if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+						else clearTimeout(frame);
+					}
+					ro?.disconnect();
+					if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+						window.removeEventListener('resize', sync);
+					}
+					ghostLayer.clear();
+				};
+			}, [active, entry?.suggestion, rerolling, sessionId, t, ghostLayer, rerollPrediction]);
+
+			// Capture keyboard & immediate edit events so ghost text responds on the very first keystroke.
+			useEffect(() => {
+				if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+				const inEditor = (node) => {
+					const ed = findComposerEditor(sessionId, anchorRef.current);
+					return ed !== null && node !== null && (node === ed || (typeof ed.contains === 'function' && ed.contains(node)));
+				};
+				const onCompositionStart = (event) => {
+					if (!inEditor(event.target)) return;
+					composingRef.current = true;
+					composingAtRef.current = Date.now();
+					ghostLayer.clear();
+					bumpTick((v) => v + 1);
+				};
+				const onCompositionEnd = (event) => {
+					if (!composingRef.current && !inEditor(event.target)) return;
+					composingRef.current = false;
+					const ed = findComposerEditor(sessionId, anchorRef.current);
+					if (isEditorDomEmpty(ed)) setTypedMask(false);
+					bumpTick((v) => v + 1);
+				};
+				const onEdit = (event) => {
+					if (!inEditor(event.target)) return;
+					const ed = findComposerEditor(sessionId, anchorRef.current);
+					if (event.type === 'input') {
+						const empty = isEditorDomEmpty(ed);
+						setTypedMask(!empty);
+						if (!empty) ghostLayer.clear();
+						bumpTick((v) => v + 1);
+						return;
+					}
+					setTypedMask(true);
+					ghostLayer.clear();
+				};
+				const onKeyDown = (event) => {
+					if (!event || event.defaultPrevented) return;
+					if (isComposing() || event.isComposing || event.keyCode === 229) return;
+					if (!active) return;
+					if (hasOpenComposerPopup()) return;
+					const ed = findComposerEditor(sessionId, anchorRef.current);
+					if (!isEventInComposer(ed, sessionId, event)) return;
+					if (!isEditorDomEmpty(ed)) return;
+
+					if (event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+						if (acceptPrediction()) {
+							event.preventDefault();
+							if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+							else event.stopPropagation();
+						}
+						return;
+					}
+					if (event.key === 'Escape' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+						event.preventDefault();
+						event.stopPropagation();
+						dismissPrediction();
+						return;
+					}
+					if (event.key === 'ArrowDown' && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+						event.preventDefault();
+						event.stopPropagation();
+						rerollPrediction();
+					}
+				};
+
+				window.addEventListener('compositionstart', onCompositionStart, true);
+				window.addEventListener('compositionend', onCompositionEnd, true);
+				window.addEventListener('beforeinput', onEdit, true);
+				window.addEventListener('input', onEdit, true);
+				window.addEventListener('paste', onEdit, true);
+				window.addEventListener('drop', onEdit, true);
+				window.addEventListener('keydown', onKeyDown, true);
+				return () => {
+					window.removeEventListener('compositionstart', onCompositionStart, true);
+					window.removeEventListener('compositionend', onCompositionEnd, true);
+					window.removeEventListener('beforeinput', onEdit, true);
+					window.removeEventListener('input', onEdit, true);
+					window.removeEventListener('paste', onEdit, true);
+					window.removeEventListener('drop', onEdit, true);
+					window.removeEventListener('keydown', onKeyDown, true);
+				};
+			}, [active, sessionId, ghostLayer, acceptPrediction, dismissPrediction, rerollPrediction]);
+
+			return h(
+				'span',
+				{ ref: anchorRef, className: 'dsh-pe_predSr', 'data-pe-pred-anchor': 'true' },
+				active
+					? h('span', {
+						role: 'status',
+						'aria-live': 'polite',
+						'data-pe-pred-active': 'true',
+					}, `${entry.suggestion} — ${t('predict.hint')}`)
+					: null,
+			);
+		}
 
 		/**
 		 * Custom rule sets: the Host stores the whole list in one key and selects one of
@@ -3791,7 +4673,10 @@ window.__ModuleLoader__.load({
 					// so the row stays one comfortable block instead of growing a second
 					// paragraph.
 					`${values.referenceContext ? t('settings.context.on') : t('settings.context.off')} ${t('settings.context.mark')}`,
-					toggle('settings.context', values.referenceContext, (next) => save({ referenceContext: next }, 'settings.context')),
+					toggle('settings.context', values.referenceContext, async (next) => {
+						const saved = await save({ referenceContext: next }, 'settings.context');
+						if (saved === true) taskStore.setReferenceContext(next);
+					}),
 				),
 
 				row(
@@ -3880,6 +4765,56 @@ window.__ModuleLoader__.load({
 						}, t('settings.ruleShortcut.clearShort')),
 					),
 					h('p', { className: 'dsh-pe-settingsNote', 'data-combo': ruleShortcutUsageCombo ?? '' }, ruleShortcutUsageHint),
+				),
+
+				sectionHeading('prediction', t('settings.group.prediction')),
+				row(
+					'predictEnabled',
+					t('settings.predict.title'),
+					values.predictEnabled === true
+						? (values.referenceContext === false ? t('settings.predict.contextOff') : t('settings.predict.on'))
+						: t('settings.predict.off'),
+					toggle('settings.predictEnabled', values.predictEnabled === true, async (next) => {
+						const saved = await save({ predictEnabled: next }, 'settings.predictEnabled');
+						if (saved === true) taskStore.setPredictEnabled(next);
+					}),
+				),
+				row(
+					'predictModel',
+					t('settings.predictModel.title'),
+					values.predictUseCustomModel === true ? t('settings.predictModel.on') : t('settings.predictModel.off'),
+					toggle('settings.predictUseCustomModel', values.predictUseCustomModel === true, (next) =>
+						save({ predictUseCustomModel: next }, 'settings.predictUseCustomModel')),
+					h('select', {
+						className: 'dsh-pe-select dsh-pe-predictSelect',
+						value: (values.predictModel ?? '') === '' ? '' : `${values.predictProvider ?? ''}\u0000${values.predictModel}`,
+						disabled: saving === 'settings.predictModel' || values.predictUseCustomModel !== true,
+						'aria-label': t('settings.predictModel.title'),
+						onChange: (event) => {
+							const raw = event.target.value;
+							if (raw === '') {
+								save({ predictProvider: '', predictModel: '' }, 'settings.predictModel');
+								return;
+							}
+							const [provider, model] = raw.split('\u0000');
+							save({ predictProvider: provider, predictModel: model }, 'settings.predictModel');
+						},
+					},
+						h('option', { value: '' }, catalog.status === 'loading'
+							? t('settings.model.loading')
+							: catalog.status === 'error'
+								? t('settings.model.loadError')
+								: t('settings.model.placeholder')),
+						...catalog.groups.flatMap((group) =>
+							group.models.length === 0
+								? []
+								: [h('optgroup', { key: group.id, label: group.label },
+									...group.models.map((model) =>
+										h('option', { key: `${group.id}/${model.id}`, value: `${group.id}\u0000${model.id}` }, model.name),
+									),
+								)],
+						),
+					),
 				),
 
 				changelog.length > 0 && h('div', { className: 'dsh-pe-changelog' },
@@ -4146,6 +5081,17 @@ window.__ModuleLoader__.load({
 								'settings.ruleShortcut.siblingName': '增强提示词',
 								'settings.ruleShortcut.siblingReverse': '与「规则集快捷键」冲突',
 								'settings.ruleShortcut.hostOwned': '{combo} 已被宿主的「{owner}」占用，请换一个组合。',
+								'predict.tab': 'Tab',
+								'predict.hint': '按 Tab 填入草稿，Esc 忽略，Alt+↓ 换一条',
+								'predict.reroll': '换一条预测（Alt+↓）',
+								'settings.group.prediction': '提示词预测',
+								'settings.predict.title': '显示输入预测',
+								'settings.predict.on': '开启：助手回复结束后读取最近对话文字（最多 12 条 / 4000 token，不读图片与附件），在空输入框中以灰字预测下一条提示词；按 Tab 填入草稿不发送，Esc 忽略，↻ / Alt+↓ 换一条。每次回复多调用一次模型。',
+								'settings.predict.off': '关闭（默认）：不自动预测下一条提示词。开启后会随每轮回复读取最近对话文字（最多 12 条 / 4000 token，不读图片与附件）并发起一次轻量模型请求。',
+								'settings.predict.contextOff': '已开启，但上方「参考之前的对话」当前关闭，输入预测已暂停且不读取对话；重新打开「参考之前的对话」后恢复。',
+								'settings.predictModel.title': '用哪个模型预测',
+								'settings.predictModel.off': '关闭：跟随当前对话正在用的模型。',
+								'settings.predictModel.on': '开启：始终用下面选定的模型生成预测，建议选响应快的轻量模型。',
 
 							},
 							en: {
@@ -4303,6 +5249,17 @@ window.__ModuleLoader__.load({
 								'settings.ruleShortcut.siblingName': 'Enhance prompt',
 								'settings.ruleShortcut.siblingReverse': 'Conflicts with the rule-set shortcut',
 								'settings.ruleShortcut.hostOwned': '"{combo}" is already used by the host command "{owner}". Pick another combination.',
+								'predict.tab': 'Tab',
+								'predict.hint': 'Press Tab to insert draft, Esc to dismiss, Alt+↓ for another',
+								'predict.reroll': 'Try another prediction (Alt+↓)',
+								'settings.group.prediction': 'Prompt predictions',
+								'settings.predict.title': 'Show prompt predictions',
+								'settings.predict.on': 'On: after each assistant reply, reads recent conversation text (up to 12 messages / 4,000 tokens; never images or attachments) to ghost your next prompt in the empty composer. Press Tab to insert without sending, Esc to dismiss, or ↻ / Alt+↓ for another. Makes one extra model call per reply.',
+								'settings.predict.off': 'Off (default): do not predict the next prompt automatically. Turning it on sends recent conversation text (up to 12 messages / 4,000 tokens; never images or attachments) for one lightweight call per reply.',
+								'settings.predict.contextOff': 'On, but paused because "Use earlier messages" above is off; no conversation history is read until you turn it back on.',
+								'settings.predictModel.title': 'Which model predicts',
+								'settings.predictModel.off': 'Off: follows the model this conversation is using.',
+								'settings.predictModel.on': 'On: always uses the selected model for predictions; a fast lightweight model is recommended.',
 
 							},
 						}),
@@ -4319,6 +5276,9 @@ window.__ModuleLoader__.load({
 				// Stability comes from the seat's own box (see CSS), not from winning the sort.
 				ctx.slots.inject('conversation.input.right', () =>
 					ctx.slots.register({ name: 'conversation.input.right', id: 'prompt-enhance', order: 50, locale: NS }, EnhanceControl),
+				);
+				ctx.slots.inject('conversation.composer.dock', () =>
+					ctx.slots.register({ name: 'conversation.composer.dock', id: 'prompt-predict', order: 20, locale: NS }, PredictionControl),
 				);
 				// Rule-set shortcut: Ctrl+J opens the same menu the badge and the
 				// right-click open. Registered as a listener rather than a second host
