@@ -1278,7 +1278,7 @@ await test('settings GET returns the defaults', async () => {
 		// The custom-rule list is a live preference like the others: an empty array
 		// keeps older configs readable without touching the three shipped rule sets.
 		customRules: '[]',
-		predictEnabled: true,
+		predictEnabled: false,
 		predictUseCustomModel: false,
 		predictProvider: '',
 		predictModel: '',
@@ -2444,7 +2444,7 @@ await test('predict route predicts the next prompt after a completed assistant t
 		textMessage('assistant', '已拆出 cache.mjs 并更新了引用。'),
 	];
 	const { ctx, routes } = makeCtx({ llm, derived, selection: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } });
-	plugin.apply(ctx, {});
+	plugin.apply(ctx, { predictEnabled: true });
 
 	const first = await callRoute(predictRoute(routes), { sessionId: 's1' });
 	assert.equal(first.json.ok, true);
@@ -2464,21 +2464,36 @@ await test('predict route predicts the next prompt after a completed assistant t
 	assert.equal(llm.calls.length, 1, 'cached turn must not invoke the model a second time');
 });
 
-await test('predict route skips disabled switch, empty sessions, user-last turns, and running sessions', async () => {
+await test('predict route defaults to off, respects referenceContext, and skips empty/user-last/running sessions', async () => {
 	const llm = fakeLlm({ textParts: ['不会调用'] });
-	const { ctx: offCtx, routes: offRoutes } = makeCtx({
-		llm,
-		derived: [textMessage('user', 'hi'), textMessage('assistant', 'hello')],
-	});
-	plugin.apply(offCtx, { predictEnabled: false });
-	const disabled = await callRoute(predictRoute(offRoutes), { sessionId: 's1' });
-	assert.equal(disabled.json.ok, true);
-	assert.equal(disabled.json.suggestion, null);
-	assert.equal(disabled.json.reason, 'disabled');
+	let derivedReads = 0;
+	const { ctx: defaultCtx, routes: defaultRoutes } = makeCtx({ llm });
+	defaultCtx.sessions = {
+		get: () => ({ id: 's1', deriveMessages: () => { derivedReads += 1; return [textMessage('user', 'hi'), textMessage('assistant', 'hello')]; } }),
+	};
+	plugin.apply(defaultCtx, {});
+	const defaultOff = await callRoute(predictRoute(defaultRoutes), { sessionId: 's1' });
+	assert.equal(defaultOff.json.ok, true);
+	assert.equal(defaultOff.json.suggestion, null);
+	assert.equal(defaultOff.json.reason, 'disabled');
+	assert.equal(derivedReads, 0, 'default-off prediction must not read conversation history');
+	assert.equal(llm.calls.length, 0);
+
+	// Even when predictEnabled is on, referenceContext: false must hard-block history reads and LLM calls.
+	const { ctx: noCtxCtx, routes: noCtxRoutes } = makeCtx({ llm });
+	noCtxCtx.sessions = {
+		get: () => ({ id: 's1', deriveMessages: () => { derivedReads += 1; return [textMessage('user', 'secret'), textMessage('assistant', 'noted')]; } }),
+	};
+	plugin.apply(noCtxCtx, { predictEnabled: true, referenceContext: false });
+	const contextBlocked = await callRoute(predictRoute(noCtxRoutes), { sessionId: 's1' });
+	assert.equal(contextBlocked.json.ok, true);
+	assert.equal(contextBlocked.json.suggestion, null);
+	assert.equal(contextBlocked.json.reason, 'context_disabled');
+	assert.equal(derivedReads, 0, 'referenceContext=false must prevent reading session messages');
 	assert.equal(llm.calls.length, 0);
 
 	const { ctx: emptyCtx, routes: emptyRoutes } = makeCtx({ llm, derived: [] });
-	plugin.apply(emptyCtx, {});
+	plugin.apply(emptyCtx, { predictEnabled: true });
 	const empty = await callRoute(predictRoute(emptyRoutes), { sessionId: 's1' });
 	assert.equal(empty.json.ok, true);
 	assert.equal(empty.json.suggestion, null);
@@ -2491,7 +2506,7 @@ await test('predict route skips disabled switch, empty sessions, user-last turns
 	runCtx.sessions = {
 		get: () => ({ id: 's1', running: true, deriveMessages: () => [textMessage('user', 'hi'), textMessage('assistant', 'working')] }),
 	};
-	plugin.apply(runCtx, {});
+	plugin.apply(runCtx, { predictEnabled: true });
 	const running = await callRoute(predictRoute(runRoutes), { sessionId: 's1' });
 	assert.equal(running.json.ok, true);
 	assert.equal(running.json.suggestion, null);
@@ -2506,7 +2521,7 @@ await test('predict route respects dedicated predictProvider/predictModel only w
 	});
 	const derived = [textMessage('user', '写完了路由'), textMessage('assistant', '路由已就绪')];
 	const { ctx, routes } = makeCtx({ llm, derived, selection: { provider: 'p1', model: 'main-model' } });
-	plugin.apply(ctx, { predictUseCustomModel: true, predictProvider: 'fast', predictModel: 'mini' });
+	plugin.apply(ctx, { predictEnabled: true, predictUseCustomModel: true, predictProvider: 'fast', predictModel: 'mini' });
 
 	const pinned = await callRoute(predictRoute(routes), { sessionId: 's1' });
 	assert.equal(pinned.json.ok, true);
@@ -2519,7 +2534,7 @@ await test('predict route respects dedicated predictProvider/predictModel only w
 		providers: [{ id: 'p1', name: 'P1' }, { id: 'fast', name: 'Fast' }],
 	});
 	const { ctx: offCtx, routes: offRoutes } = makeCtx({ llm: llmOff, derived, selection: { provider: 'p1', model: 'main-model' } });
-	plugin.apply(offCtx, { predictUseCustomModel: false, predictProvider: 'fast', predictModel: 'mini' });
+	plugin.apply(offCtx, { predictEnabled: true, predictUseCustomModel: false, predictProvider: 'fast', predictModel: 'mini' });
 	const inherited = await callRoute(predictRoute(offRoutes), { sessionId: 's1' });
 	assert.equal(inherited.json.ok, true);
 	assert.deepEqual(inherited.json.model, { provider: 'p1', model: 'main-model' });
@@ -2535,7 +2550,7 @@ await test('predict route rerolls with avoid candidates and deduplicates one rep
 	});
 	const derived = [textMessage('user', '修复了越界 bug'), textMessage('assistant', '补丁已经应用。')];
 	const { ctx, routes } = makeCtx({ llm, derived });
-	plugin.apply(ctx, {});
+	plugin.apply(ctx, { predictEnabled: true });
 
 	const first = await callRoute(predictRoute(routes), { sessionId: 's1' });
 	assert.equal(first.json.suggestion, '运行测试检查边界情况');
@@ -2556,7 +2571,7 @@ await test('predict route returns suggestion null on SKIP and retries without re
 	const skipLlm = fakeLlm({ textParts: ['SKIP'] });
 	const derived = [textMessage('user', '谢谢'), textMessage('assistant', '不客气，随时找我。')];
 	const { ctx: skipCtx, routes: skipRoutes } = makeCtx({ llm: skipLlm, derived });
-	plugin.apply(skipCtx, {});
+	plugin.apply(skipCtx, { predictEnabled: true });
 	const skipped = await callRoute(predictRoute(skipRoutes), { sessionId: 's1' });
 	assert.equal(skipped.json.ok, true);
 	assert.equal(skipped.json.suggestion, null);
@@ -2587,7 +2602,7 @@ await test('predict route returns suggestion null on SKIP and retries without re
 		derived: [textMessage('user', '改完了'), textMessage('assistant', '已通过全部检查')],
 		selection: { provider: 'p1', model: 'm1', reasoningEffort: 'high' },
 	});
-	plugin.apply(fbCtx, {});
+	plugin.apply(fbCtx, { predictEnabled: true });
 	const recovered = await callRoute(predictRoute(fbRoutes), { sessionId: 's1' });
 	assert.equal(recovered.json.ok, true);
 	assert.equal(recovered.json.suggestion, '把改动整理成提交说明');

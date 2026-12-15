@@ -3061,10 +3061,41 @@ await test('Alt+ArrowDown rerolls with avoid candidates and updates the ghost te
 	}
 });
 
-await test('starting a new turn clears active ghost text and disables prediction when switch is off', async () => {
-	settingsPayload = { ok: true, values: { predictEnabled: false } };
+await test('starting a new turn clears active ghost text and disables prediction when switch or referenceContext is off', async () => {
+	for (const [label, values] of [
+		['predictEnabled off', { predictEnabled: false, referenceContext: true }],
+		['default (predictEnabled omitted)', { referenceContext: true }],
+		['referenceContext off', { predictEnabled: true, referenceContext: false }],
+	]) {
+		settingsPayload = { ok: true, values };
+		requests.length = 0;
+		nextResponse = { body: { ok: true, suggestion: '不应出现', roundKey: 'r-5' } };
+		const registrations = installPlugin();
+		const helper = makeHelpers({ draft: '' });
+		const session = { running: true, blank: false, removed: false };
+		const props = { ...helper.props, useSession: (sel) => sel(session) };
+		const dom = makeFakeComposerDom(props.sessionId);
+		try {
+			const mounted = mountComponent(predictionRegistration(registrations).component, props);
+			await sleep(0);
+			session.running = false;
+			mounted.rerender();
+			await sleep(420);
+			assert.equal(
+				requests.filter((r) => String(r.url) === '/api/prompt-enhance/predict').length,
+				0,
+				`${label}: sends no predict requests`,
+			);
+		} finally {
+			dom.restore();
+		}
+	}
+});
+
+await test('prediction shortcuts never intercept focus on document.body, toolbar buttons, or another session', async () => {
+	settingsPayload = { ok: true, values: { predictEnabled: true, referenceContext: true } };
 	requests.length = 0;
-	nextResponse = { body: { ok: true, suggestion: '不应出现', roundKey: 'r-5' } };
+	nextResponse = { body: { ok: true, suggestion: '补充回归测试', roundKey: 'r-6' } };
 	const registrations = installPlugin();
 	const helper = makeHelpers({ draft: '' });
 	const session = { running: true, blank: false, removed: false };
@@ -3076,7 +3107,54 @@ await test('starting a new turn clears active ghost text and disables prediction
 		session.running = false;
 		mounted.rerender();
 		await sleep(420);
-		assert.equal(requests.filter((r) => String(r.url) === '/api/prompt-enhance/predict').length, 0, 'switch off sends no predict requests');
+		mounted.rerender();
+		assert.equal(dom.grow.children.length, 1);
+
+		const fire = (key, extra, target, active) => {
+			document.activeElement = active;
+			let prevented = false;
+			dom.dispatch('keydown', {
+				key, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false,
+				isComposing: false, keyCode: key === 'Tab' ? 9 : key === 'Escape' ? 27 : 40,
+				defaultPrevented: false, target,
+				preventDefault() { prevented = true; },
+				stopPropagation() {},
+				stopImmediatePropagation() {},
+				...extra,
+			});
+			return prevented;
+		};
+
+		// 1. Focus on document.body (outside composer): Tab / Escape / Alt+ArrowDown must pass through.
+		assert.equal(fire('Tab', {}, document.body, document.body), false, 'Tab on body must not be intercepted');
+		assert.equal(fire('Escape', {}, document.body, document.body), false, 'Esc on body must not be intercepted');
+		assert.equal(fire('ArrowDown', { altKey: true }, document.body, document.body), false, 'Alt+ArrowDown on body must not be intercepted');
+
+		// 2. Focus inside a non-interactive region of ANOTHER session must not be intercepted.
+		const otherSessionScope = { getAttribute: (name) => (name === 'data-conversation-session' ? 'other-session' : null) };
+		const otherPane = { tagName: 'DIV', closest: (sel) => (sel === '[data-conversation-session]' ? otherSessionScope : null) };
+		assert.equal(fire('Tab', {}, otherPane, otherPane), false, 'Tab in another session must not be intercepted');
+		assert.equal(fire('Escape', {}, otherPane, otherPane), false, 'Esc in another session must not be intercepted');
+
+		// 3. Focus on an interactive toolbar button inside the composer card must keep native Tab navigation.
+		const card = {
+			nodes: new Set(),
+			contains(n) { return this.nodes.has(n); },
+		};
+		const toolbarBtn = { tagName: 'BUTTON', closest: () => null, getAttribute: () => null };
+		const cardPadding = { tagName: 'DIV', closest: () => null, getAttribute: () => null };
+		card.nodes.add(dom.editor);
+		card.nodes.add(toolbarBtn);
+		card.nodes.add(cardPadding);
+		dom.editor.closest = (sel) => (sel === '[data-composer-card]' ? card : null);
+
+		assert.equal(fire('Tab', {}, toolbarBtn, toolbarBtn), false, 'Tab on a composer toolbar button must not be intercepted');
+		assert.equal(helper.writes.length, 0);
+
+		// 4. Non-interactive interior of THIS session's composer card still accepts Tab.
+		assert.equal(fire('Tab', {}, cardPadding, cardPadding), true, 'Tab inside this session composer card accepts');
+		assert.equal(helper.writes.length, 1);
+		assert.equal(helper.writes[0].text, '补充回归测试');
 	} finally {
 		dom.restore();
 	}

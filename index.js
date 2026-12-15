@@ -131,8 +131,9 @@ const DEFAULTS = Object.freeze({
 	ruleSet: RULE_SET_LEGACY,
 	// No user rules by default: an older config without this key reads as "none".
 	customRules: '[]',
-	// Codex-style composer predictions: on by default and toggleable in Settings.
-	predictEnabled: true,
+	// Codex-style composer predictions: opt-in (off by default) so existing users
+	// incur zero background model calls until explicitly enabled in Settings.
+	predictEnabled: false,
 	predictUseCustomModel: false,
 	predictProvider: '',
 	predictModel: '',
@@ -1531,8 +1532,13 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
  */
 async function predictNextPrompt(scope, config, payload, requestSignal, lifetime, windowCache, predictCache) {
 	const effective = liveConfig(scope, config);
-	if (effective.predictEnabled === false) {
+	if (effective.predictEnabled !== true) {
 		return { ok: true, suggestion: null, roundKey: '', reason: 'disabled' };
+	}
+	// Predictions depend on reading recent conversation turns; honour the shared
+	// "Use earlier messages" privacy switch strictly before reading session logs.
+	if (effective.referenceContext === false) {
+		return { ok: true, suggestion: null, roundKey: '', reason: 'context_disabled' };
 	}
 	const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId.trim() : '';
 	if (sessionId.length === 0) return failure('BAD_REQUEST', '缺少有效的 sessionId。');
@@ -2247,7 +2253,7 @@ function readPreferences(ctx, config) {
 		ruleShortcutEnabled: source.ruleShortcutEnabled !== false,
 		ruleSet: isRuleSelection(source.ruleSet) ? source.ruleSet : RULE_SET_LEGACY,
 		customRules: typeof source.customRules === 'string' ? source.customRules : DEFAULTS.customRules,
-		predictEnabled: source.predictEnabled !== false,
+		predictEnabled: source.predictEnabled === true,
 		predictUseCustomModel: source.predictUseCustomModel === true,
 		predictProvider: optionalString(source.predictProvider, ''),
 		predictModel: optionalString(source.predictModel, ''),

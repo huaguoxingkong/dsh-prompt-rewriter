@@ -118,11 +118,11 @@ The rule set can be switched (Legacy / Intent-first / WorkBuddy) without changin
 - **You can switch away while it runs**: the task keeps running in the background and writes the result back when you return; two sessions can each run one independently.
 - **With attachments or links in the composer**: attachments and links count as “what you already said”; the rewrite only touches the sentence next to them, and the references and link chips stay intact.
 - **Slash command**: run `/rewrite <draft>` (or `/prompt-rewrite` if another plugin owns `/rewrite`) on Desktop or Web to rewrite a draft using your current model, rule set, context, and attachment settings without sending a message to the agent. Verified on Desktop and Web; not yet verified on DS Harness Remote or DSH Go.
-- **Prompt predictions (Codex-style)**: once the assistant finishes a turn and the composer is empty, the plugin ghosts a predicted next message right inside the composer:
+- **Prompt predictions (Codex-style, off by default)**: once enabled under `Settings → Prompt Enhance → Prompt predictions`, after the assistant finishes a turn and the composer is empty, the plugin reads recent conversation text (up to 12 messages / 4,000 tokens; never images or attachments; paused automatically when "Read the earlier conversation" is off) and ghosts a predicted next message right inside the composer:
   - Press `Tab` to insert it as an editable draft (never sends automatically, undoable via `Ctrl+Z`, and ready for the whale-tail rewriter if you want to expand it further);
   - Press `Esc` to dismiss it for that turn; typing hides it immediately, and clearing the draft restores the cached turn prediction without re-calling the model;
   - Click `↻` or press `Alt+↓` to request a different candidate while avoiding previously shown ones;
-  - Respects CJK IME composition and open `/` command, `@` mention, or rule menus. Toggle or pin a dedicated fast model under `Settings → Prompt Enhance → Prompt predictions`.
+  - Shortcuts are scoped strictly to the focused composer of the active session and respect CJK IME composition as well as open `/` command, `@` mention, or rule menus. Toggle or pin a dedicated fast model under `Settings → Prompt Enhance → Prompt predictions`.
 
 ---
 
@@ -205,7 +205,7 @@ The entry is `Settings → Prompt Enhance`. Eight switches and three pickers (re
 | Read attachment content | **On** | On: up to 2 non-image attachments, 5 MiB each, text files send a 6000-character preview. Off: only up to 8 file names. |
 | Enhance shortcut | **On** | Enables the keyboard shortcut; on by default, can be turned off or rebound here. |
 | Rule-set shortcut | **On** | Press `Ctrl+J` to switch rule sets; turning it off keeps the combination and turning it back on restores it. |
-| Show prompt predictions | **On** | After each assistant reply, ghosts the predicted next prompt in the empty composer; `Tab` inserts without sending. Makes one lightweight model call per reply. |
+| Show prompt predictions | Off | Off (default): no prediction requests are sent. On: after each assistant reply, reads recent conversation text (up to 12 messages / 4,000 tokens; never images or attachments) to ghost the predicted next prompt in the empty composer; `Tab` inserts without sending. Pauses automatically while “Read the earlier conversation” is off. |
 | Which model predicts | Off | Off: follow the current conversation's model. On: always use the selected model for predictions (a fast lightweight model is recommended). |
 
 **The three rule sets**
@@ -242,7 +242,7 @@ Send the meta prompt to your own AI; it will generate a rule set for your habits
 
 ## Configuration
 
-Every key under the plugin's profile entry is optional. The first eleven are managed by the settings page; the last seven are operational caps and are not exposed in the UI:
+Every key under the plugin's profile entry is optional. The first fifteen are managed by the settings page; the last thirteen are operational caps and are not exposed in the UI:
 
 ```yaml
 - id: dsh-prompt-rewriter
@@ -260,7 +260,7 @@ Every key under the plugin's profile entry is optional. The first eleven are man
     shortcutEnabled: true      # master switch for the enhance shortcut (on by default)
     ruleShortcut: "Ctrl+J"     # rule-set shortcut (empty = unbound)
     ruleShortcutEnabled: true  # separate switch for the rule-set shortcut (on by default)
-    predictEnabled: true       # Codex-style composer predictions (on by default)
+    predictEnabled: false      # Codex-style composer predictions (off by default; requires referenceContext)
     predictUseCustomModel: false # pin predictProvider/predictModel
     predictProvider: ""        # empty = follow the session model
     predictModel: ""

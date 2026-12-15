@@ -335,7 +335,7 @@ await test('the page renders every option once settings load', async () => {
 	assert.equal(switches[3].props['aria-checked'], 'true', 'file content is on by default');
 	assert.equal(switches[4].props['aria-checked'], 'true', 'the keyboard shortcut is on by default');
 	assert.equal(switches[5].props['aria-checked'], 'true', 'the rule-set key has its own switch, on by default');
-	assert.equal(switches[6].props['aria-checked'], 'true', 'prompt predictions are on by default');
+	assert.equal(switches[6].props['aria-checked'], 'false', 'prompt predictions are opt-in (off by default)');
 	assert.equal(switches[7].props['aria-checked'], 'false', 'custom prediction model is off by default');
 });
 
@@ -2297,6 +2297,24 @@ await test('prediction switches and model picker persist independently without d
 	assert.deepEqual(posts[0], { predictEnabled: false });
 	assert.deepEqual(posts[1], { predictUseCustomModel: true });
 	assert.deepEqual(posts[2], { predictProvider: 'qiniu', predictModel: 'conatus-free' });
+});
+
+await test('prediction row explains that predictions pause when referenceContext is off', async () => {
+	stored = {
+		referenceContext: false,
+		predictEnabled: true,
+		predictUseCustomModel: false,
+		predictProvider: '',
+		predictModel: '',
+	};
+	requests = [];
+	const settings = settingsOf(install());
+	mount(settings.component, { t });
+	await sleep(0);
+	const tree = render(settings.component, { t });
+	const predictRow = flatten(tree).find((n) => n.props?.['data-row'] === 'predictEnabled');
+	const hint = flatten(predictRow).find((n) => n.props?.className === 'dsh-pe-settingsHint');
+	assert.equal(hint.children?.[0], 'settings.predict.contextOff');
 });
 
 console.log(failures === 0 ? '\nALL SETTINGS TESTS PASSED' : `\n${failures} SETTINGS TEST(S) FAILED`);

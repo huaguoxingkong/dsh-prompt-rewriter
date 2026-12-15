@@ -764,15 +764,28 @@ window.__ModuleLoader__.load({
 			const hostFiredRecently = (windowMs = 400) => lastHostFire !== 0 && Date.now() - lastHostFire < windowMs;
 
 			// Live preference & per-session turn cache for Codex-style composer predictions.
-			let predictAllowed = true;
+			// Opt-in (off by default) and strictly gated by `referenceContext` so turning
+			// off "Use earlier messages" immediately silences background predictions too.
+			let predictAllowed = false;
+			let referenceContextAllowed = true;
 			const predictListeners = new Set();
+			const notifyPredict = () => {
+				const active = predictAllowed && referenceContextAllowed;
+				for (const listener of [...predictListeners]) listener(active);
+			};
 			const setPredictEnabled = (enabled) => {
-				const next = enabled !== false;
+				const next = enabled === true;
 				if (predictAllowed === next) return;
 				predictAllowed = next;
-				for (const listener of [...predictListeners]) listener(next);
+				notifyPredict();
 			};
-			const predictEnabled = () => predictAllowed;
+			const setReferenceContext = (enabled) => {
+				const next = enabled !== false;
+				if (referenceContextAllowed === next) return;
+				referenceContextAllowed = next;
+				notifyPredict();
+			};
+			const predictEnabled = () => predictAllowed && referenceContextAllowed;
 			const subscribePredict = (listener) => {
 				predictListeners.add(listener);
 				return () => predictListeners.delete(listener);
@@ -798,7 +811,7 @@ window.__ModuleLoader__.load({
 				setRuleShortcut, ruleShortcut,
 				setRuleShortcutEnabled, ruleShortcutEnabled,
 				markHostFire, hostFiredRecently,
-				setPredictEnabled, predictEnabled, subscribePredict,
+				setPredictEnabled, setReferenceContext, predictEnabled, subscribePredict,
 				getPrediction, setPrediction, clearPrediction,
 				get tasks() { return tasks; },
 			};
@@ -1257,9 +1270,10 @@ window.__ModuleLoader__.load({
 						const allowed = settings?.ok === true && settings.values?.shortcutEnabled !== false;
 						taskStore.setShortcutEnabled(allowed);
 						taskStore.setRuleShortcutEnabled(settings?.ok === true && settings.values?.ruleShortcutEnabled !== false);
-						if (settings?.ok === true) taskStore.setRuleShortcut(settings.values?.ruleShortcut);
-						if (settings?.ok === true && typeof settings.values?.predictEnabled === 'boolean') {
-							taskStore.setPredictEnabled(settings.values.predictEnabled);
+						if (settings?.ok === true) {
+							taskStore.setRuleShortcut(settings.values?.ruleShortcut);
+							taskStore.setReferenceContext(switchOn);
+							taskStore.setPredictEnabled(settings.values?.predictEnabled === true);
 						}
 						if (settings?.ok === true) setRuleChoices(buildRuleChoices(settings.values, t));
 					} catch (error) {
@@ -2549,9 +2563,9 @@ window.__ModuleLoader__.load({
 			return false;
 		}
 
-		/** Whether the keyboard event belongs to this session's composer rather than another control. */
+		/** Whether the keyboard event belongs strictly to this session's composer. */
 		function isEventInComposer(editor, sessionId, event) {
-			if (typeof document === 'undefined') return false;
+			if (typeof document === 'undefined' || editor === null || editor === undefined) return false;
 			const belongsToOtherSession = (node) => {
 				if (node === null || node === undefined || typeof node.closest !== 'function') return false;
 				const scope = node.closest('[data-conversation-session]');
@@ -2562,7 +2576,7 @@ window.__ModuleLoader__.load({
 			const target = event?.target ?? null;
 			if (belongsToOtherSession(active) || belongsToOtherSession(target)) return false;
 
-			const inEditor = (node) => editor !== null && node !== null
+			const inEditor = (node) => node !== null
 				&& (node === editor || (typeof editor.contains === 'function' && editor.contains(node)));
 			if (inEditor(active) || inEditor(target)) return true;
 
@@ -2581,13 +2595,13 @@ window.__ModuleLoader__.load({
 			if (isInteractive(active) || isInteractive(target)) return false;
 			if (isTextEntry(active) || isTextEntry(target)) return false;
 
-			const card = editor !== null && typeof editor.closest === 'function' ? editor.closest('[data-composer-card]') : null;
+			const card = typeof editor.closest === 'function' ? editor.closest('[data-composer-card]') : null;
 			if (card !== null && typeof card.contains === 'function') {
-				if ((active !== null && card.contains(active)) || (target !== null && card.contains(target))) return true;
+				return (active !== null && card.contains(active)) || (target !== null && card.contains(target));
 			}
-			// When the user just received a reply without focusing any other input or button,
-			// focus often rests on document.body (matching Codex desktop Tab-anywhere UX).
-			return active === null || active === document.body || active === document.documentElement;
+			// Never intercept Tab / Esc / Alt+ArrowDown when focus rests outside this
+			// session's composer (e.g. on document.body, sidebar, or another pane).
+			return false;
 		}
 
 		/**
@@ -2906,10 +2920,11 @@ window.__ModuleLoader__.load({
 						if (cancelled || !response.ok) return;
 						const body = await response.json();
 						if (cancelled || body?.ok !== true) return;
-						if (typeof body.values?.predictEnabled === 'boolean') {
-							taskStore.setPredictEnabled(body.values.predictEnabled);
-							setEnabled(body.values.predictEnabled);
-						}
+						const predictOn = body.values?.predictEnabled === true;
+						const contextOn = body.values?.referenceContext !== false;
+						taskStore.setReferenceContext(contextOn);
+						taskStore.setPredictEnabled(predictOn);
+						setEnabled(predictOn && contextOn);
 					} catch {
 						// Keep existing in-memory default on transient fetch failures.
 					}
@@ -4658,7 +4673,10 @@ window.__ModuleLoader__.load({
 					// so the row stays one comfortable block instead of growing a second
 					// paragraph.
 					`${values.referenceContext ? t('settings.context.on') : t('settings.context.off')} ${t('settings.context.mark')}`,
-					toggle('settings.context', values.referenceContext, (next) => save({ referenceContext: next }, 'settings.context')),
+					toggle('settings.context', values.referenceContext, async (next) => {
+						const saved = await save({ referenceContext: next }, 'settings.context');
+						if (saved === true) taskStore.setReferenceContext(next);
+					}),
 				),
 
 				row(
@@ -4753,8 +4771,10 @@ window.__ModuleLoader__.load({
 				row(
 					'predictEnabled',
 					t('settings.predict.title'),
-					values.predictEnabled !== false ? t('settings.predict.on') : t('settings.predict.off'),
-					toggle('settings.predictEnabled', values.predictEnabled !== false, async (next) => {
+					values.predictEnabled === true
+						? (values.referenceContext === false ? t('settings.predict.contextOff') : t('settings.predict.on'))
+						: t('settings.predict.off'),
+					toggle('settings.predictEnabled', values.predictEnabled === true, async (next) => {
 						const saved = await save({ predictEnabled: next }, 'settings.predictEnabled');
 						if (saved === true) taskStore.setPredictEnabled(next);
 					}),
@@ -5066,8 +5086,9 @@ window.__ModuleLoader__.load({
 								'predict.reroll': '换一条预测（Alt+↓）',
 								'settings.group.prediction': '提示词预测',
 								'settings.predict.title': '显示输入预测',
-								'settings.predict.on': '开启：助手回复结束后，在空输入框中以灰字预测下一条提示词；按 Tab 填入草稿（不发送），Esc 忽略，可点击 ↻ 或按 Alt+↓ 换一条。每次回复后会多调用一次模型。',
-								'settings.predict.off': '关闭：不自动预测下一条提示词。',
+								'settings.predict.on': '开启：助手回复结束后读取最近对话文字（最多 12 条 / 4000 token，不读图片与附件），在空输入框中以灰字预测下一条提示词；按 Tab 填入草稿不发送，Esc 忽略，↻ / Alt+↓ 换一条。每次回复多调用一次模型。',
+								'settings.predict.off': '关闭（默认）：不自动预测下一条提示词。开启后会随每轮回复读取最近对话文字（最多 12 条 / 4000 token，不读图片与附件）并发起一次轻量模型请求。',
+								'settings.predict.contextOff': '已开启，但上方「参考之前的对话」当前关闭，输入预测已暂停且不读取对话；重新打开「参考之前的对话」后恢复。',
 								'settings.predictModel.title': '用哪个模型预测',
 								'settings.predictModel.off': '关闭：跟随当前对话正在用的模型。',
 								'settings.predictModel.on': '开启：始终用下面选定的模型生成预测，建议选响应快的轻量模型。',
@@ -5233,8 +5254,9 @@ window.__ModuleLoader__.load({
 								'predict.reroll': 'Try another prediction (Alt+↓)',
 								'settings.group.prediction': 'Prompt predictions',
 								'settings.predict.title': 'Show prompt predictions',
-								'settings.predict.on': 'On: after each assistant reply, ghosts your likely next prompt in the empty composer; press Tab to insert as an editable draft (never sends), Esc to dismiss, or ↻ / Alt+↓ for another. Makes one extra model call per reply.',
-								'settings.predict.off': 'Off: do not predict the next prompt automatically.',
+								'settings.predict.on': 'On: after each assistant reply, reads recent conversation text (up to 12 messages / 4,000 tokens; never images or attachments) to ghost your next prompt in the empty composer. Press Tab to insert without sending, Esc to dismiss, or ↻ / Alt+↓ for another. Makes one extra model call per reply.',
+								'settings.predict.off': 'Off (default): do not predict the next prompt automatically. Turning it on sends recent conversation text (up to 12 messages / 4,000 tokens; never images or attachments) for one lightweight call per reply.',
+								'settings.predict.contextOff': 'On, but paused because "Use earlier messages" above is off; no conversation history is read until you turn it back on.',
 								'settings.predictModel.title': 'Which model predicts',
 								'settings.predictModel.off': 'Off: follows the model this conversation is using.',
 								'settings.predictModel.on': 'On: always uses the selected model for predictions; a fast lightweight model is recommended.',
