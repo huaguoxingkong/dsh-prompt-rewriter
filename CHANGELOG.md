@@ -11,15 +11,13 @@
 
 ### 新增
 
-- 新增 Codex 风格输入提示词预测（默认关闭）：在设置页开启后，助手回复结束时读取最近对话文字并在空输入框中以灰字预测下一条提示词，按 Tab 填入可编辑草稿不发送，按 Esc 或开始输入即取消，清空草稿可无感恢复本回合缓存，点击 ↻ 或按 Alt+↓ 可换一条；关闭「参考之前的对话」时自动暂停。
-- 设置页新增「提示词预测」分组：提供「显示输入预测」独立开关（默认关闭）与「用哪个模型预测」模型选择（默认跟随当前会话模型，开启后可指定独立模型）。
+- 新增输入提示词预测（默认关闭）：在设置页「提示词预测」中开启「显示输入预测」后，助手回复结束会在空输入框以灰字预测下一条提示词，按 Tab 填入可编辑草稿不发送，按 Esc 或开始输入即取消，清空草稿可恢复本回合缓存，点 ↻ 或按 Alt+↓ 可换一条；关闭该开关或关闭「参考之前的对话」时，不调用预测模型、不读取会话上下文。可另选「用哪个模型预测」。
 
 **English**
 
 ### Added
 
-- Added Codex-style composer prompt predictions (off by default): once enabled in Settings, reads recent conversation text after each assistant reply to ghost the predicted next prompt in the empty composer; press Tab to insert an editable draft without sending, Esc or typing to dismiss, clear the draft to restore the cached turn prediction, and click ↻ or press Alt+↓ to request another; pauses automatically when earlier conversation context is turned off.
-- Added a Prompt predictions group in Settings with a Show prompt predictions switch (off by default) and a dedicated Which model predicts picker (follows the current session model by default).
+- Added composer prompt predictions (off by default): once "Show prompt predictions" is enabled in Settings → Prompt predictions, after each assistant reply the empty composer ghosts the predicted next prompt; press Tab to insert an editable draft without sending, Esc or typing to dismiss, clear the draft to restore the cached turn prediction, and click ↻ or press Alt+↓ for another. When that switch or "Use earlier messages" is off, no prediction model is called and no conversation context is read. A dedicated prediction model can be chosen.
 
 ## [1.11.1] - 2026-12-12
 
