@@ -5,6 +5,22 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
+## [Unreleased]
+
+**中文**
+
+### 新增
+
+- 新增 Codex 风格输入提示词预测：助手回复结束后在空输入框中以灰字展示预测的下一条提示词，按 Tab 填入可编辑草稿且不自动发送，按 Esc 或开始输入即取消，清空草稿可无感恢复本回合缓存，点击 ↻ 或按 Alt+↓ 可换一条。
+- 设置页新增「提示词预测」分组：提供「显示输入预测」独立开关与「用哪个模型预测」模型选择（默认跟随当前会话模型，开启后可指定独立模型）。
+
+**English**
+
+### Added
+
+- Added Codex-style composer prompt predictions: after each assistant reply, ghosts the predicted next prompt in the empty composer; press Tab to insert an editable draft without sending, Esc or typing to dismiss, clear the draft to restore the cached turn prediction, and click ↻ or press Alt+↓ to request another.
+- Added a Prompt predictions group in Settings with a Show prompt predictions switch and a dedicated Which model predicts picker (follows the current session model by default).
+
 ## [1.11.1] - 2026-12-12
 
 **中文**

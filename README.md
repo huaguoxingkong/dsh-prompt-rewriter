@@ -30,6 +30,7 @@
 </p>
 
 - **一键原地改写**：输入框右侧的鲸鱼尾巴按钮，点一下补上目标、格式和边界，结果落回输入框。
+- **Codex 风格提示词预测**：助手回复结束后，在空输入框中以灰字预测你的下一条提示词，`Tab` 填入草稿不发送、`Esc` 忽略、`↻` / `Alt+↓` 换一条。
 - **三个入口切规则集**：按钮徽标、按钮右键、`Ctrl+J`，打开的是同一个切换菜单。
 - **可回退，上下文可控**：完成后按钮变成回退箭头；对话、图片、附件三项各自独立开关。
 
@@ -117,6 +118,11 @@ dsh plugin --profile web add "$PWD"
 - **增强过程中可以切走**：切到别的会话任务会继续跑完，回来时结果已经写进输入框；两个会话可以各跑一个，互不影响。
 - **输入框里有附件或链接时**：附件和链接算「你已经说过的东西」，改写只动旁边那句文字；附件引用、链接芯片原样保留。
 - **斜杠命令**：在桌面端或 Web 端输入 `/rewrite <草稿>`（重名时自动回退为 `/prompt-rewrite`），即可按当前模型、规则、上下文与附件开关直接返回改写结果，且不会把消息发送给 Agent。桌面与 Web 已实测；DS Harness Remote 与 DSH Go 上尚未验证。
+- **提示词预测（Codex 风格）**：助手完成回复且输入框为空时，插件会自动基于最近对话在输入框原位以灰色 ghost text 预测下一条提示词：
+  - 按 `Tab` 直接填入可编辑草稿（只填不发，可 `Ctrl+Z` 撤回，也可以接着点鲸鱼尾巴进一步增强）；
+  - 按 `Esc` 忽略本回合预测；开始输入时自动隐藏，删空草稿即恢复本回合缓存，不重复计费；
+  - 点击灰字末尾的 `↻` 或按 `Alt+↓` 可重新生成另一条（自动避开已展示的候选）；
+  - 中文输入法组字及 `/` 命令、`@` 引用、规则菜单展开时不抢 `Tab`。可在 `设置 → 提示词增强 → 提示词预测` 中随时开关或指定预测专用模型。
 
 ---
 
@@ -188,7 +194,7 @@ dsh plugin --profile web add "$PWD"
   <sub>图 6：设置页：规则、参考内容与快捷键</sub>
 </p>
 
-入口在 `设置 → 提示词增强`。六个开关、两个选择器（模型、规则版本），规则版本下拉里还有「自定义规则」入口——**只影响这个按钮，不影响正常发送**。
+入口在 `设置 → 提示词增强`。八个开关、三个选择器（改写模型、规则版本、预测模型），规则版本下拉里还有「自定义规则」入口——**只影响本插件行为，不影响正常发送**。
 
 | 选项 | 默认 | 打开会怎样 |
 |---|---|---|
@@ -199,6 +205,8 @@ dsh plugin --profile web add "$PWD"
 | 参考附件内容 | **开** | 开：最多读 2 个非图片附件，每个不超过 5 MiB，文本类只发送 6000 字符预览。关：只把最多 8 个文件名当上下文。 |
 | 增强快捷键 | **开** | 打开后可用键盘触发改写；默认开启，可在这里关闭或改组合。 |
 | 规则集快捷键 | **开** | 打开后按 `Ctrl+J` 切换规则集；关掉后组合保留，重新打开即恢复。 |
+| 显示输入预测 | **开** | 助手回复结束后在空输入框内以灰字预测下一条提示词，按 `Tab` 填入草稿不发送；每次回复多一次轻量模型调用。 |
+| 用哪个模型预测 | 关 | 关：跟随当前对话的模型。开：固定用下拉选定的模型生成预测（建议选响应快的轻量模型）。 |
 
 **三套规则的区别**
 
@@ -252,6 +260,10 @@ profile 插件行的 `config` 全部可选。前十一项由设置页托管，�
     shortcutEnabled: true      # 增强快捷键总开关（默认开）
     ruleShortcut: "Ctrl+J"     # 切换规则集的快捷键（空 = 未绑定）
     ruleShortcutEnabled: true  # 规则集快捷键独立开关（默认开）
+    predictEnabled: true       # Codex 风格输入预测开关（默认开）
+    predictUseCustomModel: false # 是否为预测单独指定模型
+    predictProvider: ""        # 空 = 跟随会话模型
+    predictModel: ""
 
     # 运维上限（不暴露在设置页）
     maxDraftChars: 8000        # 草稿字符上限
@@ -261,15 +273,21 @@ profile 插件行的 `config` 全部可选。前十一项由设置页托管，�
     historyTokenBudget: 6000   # 历史注入的 token 预算
     historyMaxMessages: 24     # 历史最多取多少条
     historyMessageChars: 4000  # 单条历史字符上限
+    predictMaxChars: 400       # 预测结果字符上限
+    predictMaxOutputTokens: 320 # 预测输出 token 预算
+    predictTimeoutMs: 25000    # 预测超时（毫秒）
+    predictHistoryTokenBudget: 4000 # 预测上下文 token 预算
+    predictHistoryMaxMessages: 12   # 预测最多参考最近多少条消息
+    predictHistoryMessageChars: 2400 # 预测单条历史字符上限
 ```
 
 ---
 
 ## 工作原理
 
-- **Host（`index.js`）**：注册 `POST /api/prompt-enhance`（改写）与 `GET/POST /api/prompt-enhance/settings`（设置），走 `ctx.connection.fetch`，继承 Harness 鉴权与来源校验。
-- **Host 的请求链路**：读取会话投影得到当前模型，按规则版本选用 `legacy-rules.mjs` / `intent-first-rules.mjs` / `workbuddy-rules.mjs`，把输入框附件读成参考，再经 `ctx.llm` 生成结果。
-- **Client（`client.js`）**：在 `conversation.input.right` 渲染按钮，在 `settings.section` 渲染设置页，通过 `inputActions.insertText` 原位替换草稿。
+- **Host（`index.js`）**：注册 `POST /api/prompt-enhance`（改写）、`POST /api/prompt-enhance/predict`（下一条提示词预测）与 `GET/POST /api/prompt-enhance/settings`（设置），走 `ctx.connection.fetch`，继承 Harness 鉴权与来源校验。
+- **Host 的请求链路**：读取会话投影得到当前模型，改写按规则版本选用 `legacy-rules.mjs` / `intent-first-rules.mjs` / `workbuddy-rules.mjs`，预测使用 `prediction-rules.mjs`（按回合指纹缓存、允许高置信度 `SKIP`、推理模型自动降档与回退重试），经 `ctx.llm` 生成结果。
+- **Client（`client.js`）**：在 `conversation.input.right` 渲染改写按钮，在 `conversation.composer.dock` 挂载预测控制器（以纯视图灰字层叠在 `[data-composer-input]` 上，不改写 Lexical 文档，仅 `Tab` 采纳时调用 `inputActions.insertText`），在 `settings.section` 渲染设置页。
 
 几处值得说明的设计：
 

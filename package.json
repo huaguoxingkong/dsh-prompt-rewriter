@@ -15,6 +15,7 @@
     "legacy-rules.mjs",
     "intent-first-rules.mjs",
     "workbuddy-rules.mjs",
+    "prediction-rules.mjs",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
