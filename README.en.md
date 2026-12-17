@@ -22,6 +22,8 @@ English | [中文](README.md)
 [![release](https://img.shields.io/github/v/release/huaguoxingkong/dsh-prompt-rewriter.svg)](https://github.com/huaguoxingkong/dsh-prompt-rewriter/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/huaguoxingkong/dsh-prompt-rewriter/ci.yml?label=CI)](https://github.com/huaguoxingkong/dsh-prompt-rewriter/actions/workflows/ci.yml)
 
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
 Turn the half-formed sentence in your composer into a task brief you can actually run — **in place**. It rewrites the text only: it never sends and never runs anything. Not happy? `Ctrl+Z` puts your draft back.
 
 <p align="center">
