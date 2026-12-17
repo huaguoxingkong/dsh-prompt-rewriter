@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
+## [Unreleased]
+
+**中文**
+
+### 修复
+
+- DSH Go 原生设置页的 15 个配置字段补上了中英双语标签：此前字段缺少说明，原生表单只能把字段名转成英文（如 Use custom model）；现在中文界面显示「用哪个模型改写」等中文标签，英文界面显示对应英文。
+
+**English**
+
+### Fixed
+
+- Added bilingual labels to all 15 configuration fields on the DSH Go native settings page: without field descriptions the native form humanized the field names into English (e.g. "Use custom model"); the Chinese UI now shows Chinese labels such as "用哪个模型改写" and the English UI shows the matching English labels.
+
 ## [1.12.0] - 2026-12-16
 
 **中文**

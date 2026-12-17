@@ -60,6 +60,31 @@ await test('every Config field is volatile so the entry stays writable', async (
 	}
 });
 
+await test('every Config field carries a bilingual label for the DSH Go native form', async () => {
+	const fields = Object.entries(plugin.Config.dict);
+	assert.equal(fields.length, 15, 'all fifteen settings fields are covered');
+	for (const [name, node] of fields) {
+		const description = node.meta?.description;
+		assert.ok(description && typeof description === 'object', `${name} needs a { zh, en } description`);
+		assert.equal(typeof description.zh, 'string', `${name} needs a Chinese description`);
+		assert.equal(typeof description.en, 'string', `${name} needs an English description`);
+		assert.ok(description.zh.trim().length > 0, `${name} Chinese description must not be blank`);
+		assert.ok(description.en.trim().length > 0, `${name} English description must not be blank`);
+		assert.ok([...description.zh].length <= 18, `${name} Chinese description must fit DSH Go's 18-character title limit`);
+		assert.equal(/[\r\n]/.test(description.zh), false, `${name} Chinese description must be a single line`);
+	}
+
+	// settings/describe sends schema.toJSON(); the label objects must survive that wire round-trip.
+	const wire = JSON.parse(JSON.stringify(plugin.Config.toJSON()));
+	const root = wire.refs[String(wire.uid)];
+	for (const [name, uid] of Object.entries(root.dict)) {
+		const description = wire.refs[String(uid)].meta?.description;
+		assert.equal(typeof description, 'object', `${name} description must stay an object after toJSON()`);
+		assert.equal(typeof description.zh, 'string', `${name} wire description needs zh`);
+		assert.equal(typeof description.en, 'string', `${name} wire description needs en`);
+	}
+});
+
 /**
  * Fake LLM that records exactly what the plugin sent, so tests can assert on the
  * system prompt and the framed user turn rather than only on the output.
