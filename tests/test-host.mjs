@@ -85,6 +85,44 @@ await test('every Config field carries a bilingual label for the DSH Go native f
 	}
 });
 
+await test('Config schema passes the DSH Go bridge graph check and resolves Chinese titles', async () => {
+	const graph = plugin.Config.toJSON();
+	const nodes = graph.refs;
+	const types = new Set(['object', 'dict', 'array', 'string', 'number', 'boolean', 'const', 'union', 'intersect', 'transform']);
+	const bad = new Set(['__proto__', 'prototype', 'constructor', '__jsExpr']);
+	assert.ok(nodes && nodes[graph.uid], 'graph must contain its root node');
+	const visiting = new Set();
+	const visited = new Set();
+	const check = (id, secret = false) => {
+		const node = nodes[id];
+		assert.ok(node, `graph node ${id} must exist`);
+		const hidden = secret || node.meta?.role === 'secret';
+		const key = `${id}:${hidden}`;
+		assert.equal(visiting.has(id), false, `graph must not contain a cycle at ${id}`);
+		if (visited.has(key)) return;
+		assert.ok(types.has(node.type) || (node.type === 'any' && hidden), `graph node ${id} has an unsupported type ${node.type}`);
+		visiting.add(id);
+		for (const key of Object.keys(node.dict ?? {})) assert.equal(bad.has(key), false, `graph dict key ${key} is forbidden`);
+		for (const child of [...Object.values(node.dict ?? {}), ...(node.list ?? []), ...(node.inner === undefined ? [] : [node.inner])]) {
+			check(child, hidden);
+		}
+		visiting.delete(id);
+		visited.add(key);
+	};
+	check(graph.uid);
+
+	// DSH Go's LocalizedText.resolve('zh') prefers the exact zh tag, then the
+	// language prefix; its title rule requires <= 18 runes and no line break.
+	const resolveZh = (description) => description.zh ?? description['zh-cn'] ?? description.en;
+	const root = nodes[String(graph.uid)];
+	for (const [name, uid] of Object.entries(root.dict)) {
+		const title = resolveZh(nodes[String(uid)].meta?.description ?? {});
+		assert.equal(typeof title, 'string', `${name} must resolve to a Chinese title`);
+		assert.ok([...title].length <= 18, `${name} resolved title must fit 18 runes`);
+		assert.equal(/[\r\n]/.test(title), false, `${name} resolved title must be one line`);
+	}
+});
+
 /**
  * Fake LLM that records exactly what the plugin sent, so tests can assert on the
  * system prompt and the framed user turn rather than only on the output.
