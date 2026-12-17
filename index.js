@@ -75,28 +75,28 @@ const PREDICT_PATH = '/api/prompt-enhance/predict';
  */
 export const Config = z.object({
 	/** Off means "follow the session's model", which is the pre-setting behaviour. */
-	useCustomModel: z.boolean().volatile(),
-	enhanceProvider: z.string().volatile(),
-	enhanceModel: z.string().volatile(),
-	referenceImages: z.boolean().volatile(),
-	referenceFiles: z.boolean().volatile(),
-	referenceContext: z.boolean().volatile(),
+	useCustomModel: z.boolean().volatile().description({ zh: '用哪个模型改写', en: 'Which model rewrites' }),
+	enhanceProvider: z.string().volatile().description({ zh: '改写服务商', en: 'Rewrite provider' }),
+	enhanceModel: z.string().volatile().description({ zh: '改写模型', en: 'Rewrite model' }),
+	referenceImages: z.boolean().volatile().description({ zh: '参考输入框里的图片', en: 'Use images in the composer' }),
+	referenceFiles: z.boolean().volatile().description({ zh: '参考附件内容', en: 'Use attachment content' }),
+	referenceContext: z.boolean().volatile().description({ zh: '参考之前的对话', en: 'Use earlier messages' }),
 	/** Keyboard shortcut master switch. On by default; each row can be turned off. */
-	shortcutEnabled: z.boolean().volatile(),
+	shortcutEnabled: z.boolean().volatile().description({ zh: '增强快捷键', en: 'Enhance shortcut' }),
 	/** Combo that opens the rule-set menu. An empty string is a real choice: no key. */
-	ruleShortcut: z.string().volatile(),
+	ruleShortcut: z.string().volatile().description({ zh: '规则集快捷键', en: 'Rule-set shortcut' }),
 	/** Its own switch, under the shared `shortcutEnabled` master. On by default. */
-	ruleShortcutEnabled: z.boolean().volatile(),
+	ruleShortcutEnabled: z.boolean().volatile().description({ zh: '规则集快捷键开关', en: 'Rule-set shortcut switch' }),
 	/** Which shipped rule set the enhancement pipeline uses. */
-	ruleSet: z.string().volatile(),
+	ruleSet: z.string().volatile().description({ zh: '增强规则版本', en: 'Enhancement rule set' }),
 	/** User-supplied rule sets, stored as a JSON array string; `[]` when none exist. */
-	customRules: z.string().volatile(),
+	customRules: z.string().volatile().description({ zh: '自定义规则', en: 'Custom rules' }),
 	/** Codex-style composer predictions after an assistant reply. */
-	predictEnabled: z.boolean().volatile(),
+	predictEnabled: z.boolean().volatile().description({ zh: '显示输入预测', en: 'Show prompt predictions' }),
 	/** Off means "follow the session's model" for predictions too. */
-	predictUseCustomModel: z.boolean().volatile(),
-	predictProvider: z.string().volatile(),
-	predictModel: z.string().volatile(),
+	predictUseCustomModel: z.boolean().volatile().description({ zh: '用哪个模型预测', en: 'Which model predicts' }),
+	predictProvider: z.string().volatile().description({ zh: '预测服务商', en: 'Prediction provider' }),
+	predictModel: z.string().volatile().description({ zh: '预测模型', en: 'Prediction model' }),
 });
 
 /** Defensive defaults; every value is overridable through the row's `config`. */
