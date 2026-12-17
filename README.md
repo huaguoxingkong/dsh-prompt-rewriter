@@ -7,6 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.2%2B-4b6bfb.svg)](https://github.com/deepseek-ai)
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/huaguoxingkong/dsh-prompt-rewriter)
+[![DSH Go Market](https://img.shields.io/badge/DSH%20Go-Market-4b6bfb.svg)](https://github.com/ccch1mneyyy/dsh-go-market)
 
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 [![DSH Plugin Hub](https://dshpluginhub.ai/badges/plugins/dsh-prompt-rewriter.svg)](https://dshpluginhub.ai/plugins/dsh-prompt-rewriter)
@@ -20,6 +21,10 @@
 [![last commit](https://img.shields.io/github/last-commit/huaguoxingkong/dsh-prompt-rewriter.svg)](https://github.com/huaguoxingkong/dsh-prompt-rewriter/commits/main)
 [![release](https://img.shields.io/github/v/release/huaguoxingkong/dsh-prompt-rewriter.svg)](https://github.com/huaguoxingkong/dsh-prompt-rewriter/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/huaguoxingkong/dsh-prompt-rewriter/ci.yml?label=CI)](https://github.com/huaguoxingkong/dsh-prompt-rewriter/actions/workflows/ci.yml)
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库并展示其插件信息。
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
 
 把输入框里那句没头没尾的草稿，**原地**改成能直接执行的任务说明。只改内容，不发送、不运行；不满意 `Ctrl+Z` 退回去。
 
@@ -55,6 +60,7 @@ dsh plugin --profile desktop add dsh-prompt-rewriter
 
 **其他安装方式**
 
+- DSH Go App：打开插件市场，搜索「提示词增强」，安装 1.12.0，无需终端。
 - 从源码：`dsh plugin --profile web add github:huaguoxingkong/dsh-prompt-rewriter`。会跑构建步骤，首次可能要求授权。
 - 从 Release zip：到 [Releases](https://github.com/huaguoxingkong/dsh-prompt-rewriter/releases) 下载 zip，解压后 `npm install && dsh plugin --profile web add .`。
 
@@ -62,7 +68,9 @@ dsh plugin --profile desktop add dsh-prompt-rewriter
 
 ## DSH Go
 
-在 **带原生插件桥接的 DSH Go 引擎**（如 App 的本机引擎）里安装。进入 App 的终端，从已经解压或检出的插件目录运行：
+在 **DSH Go App 的插件市场**搜索「提示词增强」，安装 1.12.0（[官方市场条目](https://github.com/ccch1mneyyy/dsh-go-market/blob/main/plugins/dsh-prompt-rewriter.json)），无需终端。
+
+也可以手动安装到**带原生插件桥接的 DSH Go 引擎**（如 App 的本机引擎）：进入 App 的终端，从已经解压或检出的插件目录运行：
 
 ```sh
 npm install --ignore-scripts

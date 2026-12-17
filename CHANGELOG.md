@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
+## [Unreleased]
+
+**中文**
+
+### 变更
+
+- README 中英两版新增 DSH Go 官方市场徽章，「30 秒上手」与「DSH Go」两节补充在 DSH Go App 的插件市场搜索「提示词增强」安装 1.12.0；原有终端安装方式与能力边界说明保留；并按 dsh-plugin.org 要求补充收录授权声明（This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.）。
+
+**English**
+
+### Changed
+
+- Both READMEs now show the DSH Go official market badge, and the Quick start and DSH Go sections note that searching the DSH Go App plugin market for "Prompt Enhance" installs 1.12.0; the existing terminal install steps and capability limits are unchanged. They also include the listing statement required by dsh-plugin.org: This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
 ## [1.12.0] - 2026-12-16
 
 **中文**
