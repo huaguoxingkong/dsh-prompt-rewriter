@@ -269,11 +269,15 @@ function routeByPath(routes, path) {
 
 function makeNativeCtx(options) {
 	const handlers = new Map();
+	const panels = new Map();
 	const dshGo = { on: (id, handler) => {
 		handlers.set(id, handler);
 		return () => handlers.delete(id);
+	}, panel: (id, def) => {
+		panels.set(id, def);
+		return () => panels.delete(id);
 	} };
-	return { ...makeCtx({ ...options, dshGo }), handlers };
+	return { ...makeCtx({ ...options, dshGo }), handlers, panels };
 }
 
 await test('DSH Go capsule defers rewriting, then copies the result without editing or sending the draft', async () => {
@@ -2700,6 +2704,444 @@ await test('settings POST persists and validates prediction preferences', async 
 	}))).json();
 	assert.equal(bad.ok, false);
 	assert.equal(bad.code, 'BAD_REQUEST');
+});
+
+// ---------------------------------------------------------------------------
+// DSH Go embedded settings panel (plugin details page)
+// ---------------------------------------------------------------------------
+
+const PANEL_CAPS = Object.freeze({
+	protocol: 1,
+	locale: 'zh-CN',
+	app: '2.1.0',
+	surfaces: ['plugin', 'chat.panel'],
+	components: ['form', 'textField', 'toggle', 'select', 'text', 'callout', 'keyValue'],
+});
+const PANEL_INPUT_TYPES = new Set(['textField', 'number', 'stepper', 'toggle', 'slider', 'select', 'segmented', 'chips', 'date', 'time', 'rating']);
+const PANEL_EFFECT_TYPES = new Set(['insert', 'command', 'open', 'link', 'toast', 'copy', 'refresh', 'patch']);
+
+/** Collect DSH Go view limits (nodes, depth, inputs, bindings, bytes) for the panel budget. */
+function panelViewStats(view) {
+	const stats = { nodes: 0, depth: 0, inputs: 0, binds: [], bytes: Buffer.byteLength(JSON.stringify(view), 'utf8'), formCount: 0 };
+	const walk = (value, depth) => {
+		if (Array.isArray(value)) {
+			for (const item of value) walk(item, depth);
+			return;
+		}
+		if (value === null || typeof value !== 'object') return;
+		let next = depth;
+		if (typeof value.type === 'string') {
+			stats.nodes += 1;
+			next = depth + 1;
+			stats.depth = Math.max(stats.depth, next);
+			if (value.type === 'form') stats.formCount += 1;
+			if (PANEL_INPUT_TYPES.has(value.type)) {
+				stats.inputs += 1;
+				if (typeof value.bind === 'string') stats.binds.push(value.bind);
+			}
+		}
+		for (const child of Object.values(value)) walk(child, next);
+	};
+	walk(view, 0);
+	return stats;
+}
+
+/** Assert the DSH Go panel view stays inside the documented schema limits. */
+function assertPanelViewWithinSchema(view, { expectedInputs = 15 } = {}) {
+	const stats = panelViewStats(view);
+	assert.ok(stats.bytes <= 32768, `view is ${stats.bytes} bytes, limit 32768`);
+	assert.ok(stats.nodes <= 120, `view has ${stats.nodes} nodes, limit 120`);
+	assert.ok(stats.depth <= 8, `view depth is ${stats.depth}, limit 8`);
+	assert.equal(stats.inputs, expectedInputs, `view inputs ${stats.inputs} != ${expectedInputs}`);
+	assert.ok(stats.inputs <= 32, 'at most 32 inputs');
+	assert.equal(stats.formCount, 1, 'exactly one form and no nested form');
+	assert.equal(new Set(stats.binds).size, stats.binds.length, 'bindings are unique');
+	for (const bind of stats.binds) {
+		assert.match(bind, /^data(?:\.[A-Za-z_][A-Za-z0-9_-]{0,63}){1,16}$/, `bad bind ${bind}`);
+	}
+	const walk = (value) => {
+		if (Array.isArray(value)) {
+			for (const item of value) walk(item);
+			return;
+		}
+		if (value === null || typeof value !== 'object') return;
+		if (typeof value.type === 'string' && PANEL_INPUT_TYPES.has(value.type)) {
+			assert.equal(typeof value.label, 'string', `${value.type} needs a label`);
+			assert.ok([...value.label].length > 0 && [...value.label].length <= 200, `${value.type} label must be 1-200 runes`);
+			if (value.maxLength !== undefined) assert.ok(value.maxLength >= 1 && value.maxLength <= 2000, 'textField maxLength <= 2000');
+			if (value.multiline === true && value.maxLines !== undefined) assert.ok(value.maxLines >= 1 && value.maxLines <= 8, 'maxLines <= 8');
+			if (value.type === 'select') {
+				assert.ok(Array.isArray(value.options) && value.options.length >= 1 && value.options.length <= 24, 'select options 1-24');
+				const seen = new Set();
+				for (const option of value.options) {
+					assert.equal(typeof option.label, 'string');
+					assert.ok([...option.label].length > 0 && [...option.label].length <= 200);
+					assert.equal(typeof option.value, 'string');
+					assert.ok([...option.value].length > 0 && [...option.value].length <= 200);
+					assert.ok(!seen.has(option.value), `duplicate option value ${option.value}`);
+					seen.add(option.value);
+				}
+			}
+		}
+		for (const child of Object.values(value)) walk(child);
+	};
+	walk(view);
+	return stats;
+}
+
+/** Assert handler effects stay inside the DSH Go effect whitelist and size limits. */
+function assertPanelEffects(effects) {
+	const list = Array.isArray(effects) ? effects : [effects];
+	assert.ok(list.length >= 1 && list.length <= 4, '1-4 effects per handler');
+	for (const effect of list) {
+		assert.ok(effect !== null && typeof effect === 'object', 'effect is an object');
+		assert.ok(PANEL_EFFECT_TYPES.has(effect.type), `unexpected effect ${String(effect?.type)}`);
+		if (effect.type === 'toast') {
+			assert.equal(typeof effect.text, 'string');
+			const count = [...effect.text].length;
+			assert.ok(count > 0 && count <= 40, `toast is ${count} runes, limit 40`);
+		}
+		if (effect.type === 'patch') {
+			assert.equal(typeof effect.data, 'object');
+			assert.ok(Buffer.byteLength(JSON.stringify(effect.data), 'utf8') <= 16384, 'patch <= 16 KiB');
+		}
+		if (effect.type === 'refresh') assert.ok(effect.id === undefined || typeof effect.id === 'string');
+	}
+	return list;
+}
+
+function panelConfigLabels(locale) {
+	return Object.fromEntries(Object.entries(plugin.Config.dict).map(([key, node]) => [key, node.meta.description[locale]]));
+}
+
+function panelFormFromData(data) {
+	const values = {};
+	for (const [key, value] of Object.entries(data.form)) values[`data.form.${key}`] = value;
+	return values;
+}
+
+await test('DSH Go manifest exposes the plugin-details settings panel without a second composer action', async () => {
+	const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+	const { dshGo } = manifest;
+	assert.equal(dshGo.v, 1);
+	assert.deepEqual(dshGo.wants, ['draft']);
+	const actions = dshGo.contributes['composer.actions'];
+	assert.equal(actions.length, 1, 'only the existing rewrite capsule');
+	assert.equal(actions[0].id, 'rewrite-draft');
+	assert.equal(dshGo.contributes['composer.strip'], undefined, 'no composer strip');
+	const panels = dshGo.contributes.panels;
+	assert.ok(Array.isArray(panels) && panels.length === 1, 'exactly one settings panel');
+	const [panel] = panels;
+	assert.equal(panel.id, 'settings');
+	assert.deepEqual(panel.title, { zh: '增强设置', en: 'Enhance settings' });
+	assert.ok([...panel.title.zh].length <= 16 && [...panel.title.en].length <= 16, 'panel title <= 16 runes');
+	assert.equal(panel.icon, 'settings');
+	assert.ok(Array.isArray(panel.placement) && panel.placement.includes('plugin'), 'embeds on the plugin details page');
+	assert.ok(panel.placement.includes('chat.panel'), 'older app fallback placement');
+});
+
+await test('DSH Go settings panel view covers all 15 settings with Chinese labels and stays inside the view schema', async () => {
+	const { ctx, panels } = makeNativeCtx({ llm: fakeLlm() });
+	ctx.fiber = { entry: { options: { id: 'dsh-prompt-rewriter', config: {} } } };
+	plugin.apply(ctx, {});
+	assert.ok(panels.has('settings'), 'panel registered');
+	const panel = panels.get('settings');
+	assert.equal(typeof panel.view, 'function');
+	assert.equal(typeof panel.data, 'function');
+	assert.equal(typeof panel.actions?.save, 'function');
+
+	const view = await panel.view({}, PANEL_CAPS);
+	assert.equal(view.v, 2);
+	assert.equal(view.type, 'stack');
+	const stats = assertPanelViewWithinSchema(view);
+	assert.equal(new Set(stats.binds).size, 15, 'all 15 settings are bound');
+
+	const labels = panelConfigLabels('zh');
+	const fields = {};
+	const walk = (value) => {
+		if (Array.isArray(value)) return value.forEach(walk);
+		if (value === null || typeof value !== 'object') return;
+		if (typeof value.type === 'string' && PANEL_INPUT_TYPES.has(value.type) && typeof value.bind === 'string') {
+			fields[value.bind.slice('data.form.'.length)] = value;
+		}
+		Object.values(value).forEach(walk);
+	};
+	walk(view);
+	assert.deepEqual(Object.keys(fields).sort(), Object.keys(labels).sort(), 'inputs cover every setting key');
+	for (const [key, label] of Object.entries(labels)) {
+		assert.equal(fields[key].label, label, `${key} Chinese label matches the settings page`);
+		assert.match(fields[key].label, /[\u4e00-\u9fff]/u, `${key} label is Chinese`);
+	}
+	assert.equal(fields.ruleShortcut.type, 'textField');
+	assert.ok(fields.ruleShortcut.maxLength <= 64);
+	assert.equal(fields.ruleSet.type, 'select');
+	const ruleValues = fields.ruleSet.options.map((option) => option.value);
+	for (const builtIn of ['legacy', 'intent-first', 'workbuddy']) assert.ok(ruleValues.includes(builtIn), `ruleSet offers ${builtIn}`);
+	assert.equal(fields.useCustomModel.type, 'toggle');
+	assert.equal(fields.customRules.type, 'textField');
+	assert.ok(fields.customRules.maxLength <= 2000);
+	const form = view.children.find((node) => node.type === 'form');
+	assert.equal(form.submit, 'save');
+	assert.ok(typeof form.submitLabel === 'string' && form.submitLabel.length > 0);
+
+	const english = await panel.view({}, { ...PANEL_CAPS, locale: 'en-US' });
+	const englishLabels = panelConfigLabels('en');
+	const englishFields = {};
+	const walkEn = (value) => {
+		if (Array.isArray(value)) return value.forEach(walkEn);
+		if (value === null || typeof value !== 'object') return;
+		if (typeof value.type === 'string' && PANEL_INPUT_TYPES.has(value.type) && typeof value.bind === 'string') {
+			englishFields[value.bind.slice('data.form.'.length)] = value;
+		}
+		Object.values(value).forEach(walkEn);
+	};
+	walkEn(english);
+	for (const [key, label] of Object.entries(englishLabels)) assert.equal(englishFields[key].label, label, `${key} English label`);
+});
+
+await test('DSH Go settings panel view falls back to a read-only summary on apps without the v2 form components', async () => {
+	const { ctx, panels } = makeNativeCtx({ llm: fakeLlm() });
+	ctx.fiber = { entry: { options: { id: 'dsh-prompt-rewriter', config: {} } } };
+	plugin.apply(ctx, {});
+	const view = await panels.get('settings').view({}, { ...PANEL_CAPS, components: [] });
+	assert.equal(view.v, 1);
+	assert.equal(view.type, 'stack');
+	assert.ok(JSON.stringify(view).includes('DSH Go'));
+});
+
+await test('DSH Go settings panel data emits current values and keeps long custom rules read-only', async () => {
+	const { ctx, panels } = makeNativeCtx({ llm: fakeLlm() });
+	const entry = { options: { id: 'dsh-prompt-rewriter', config: {} } };
+	ctx.fiber = { entry };
+	plugin.apply(ctx, {});
+	const panel = panels.get('settings');
+
+	const emitted = [];
+	const cancel = panel.data({}, (data) => emitted.push(data), { protocol: 1, locale: 'zh-CN' });
+	assert.equal(emitted.length, 1);
+	const data = emitted[0];
+	assert.equal(Object.keys(data.form).length, 15);
+	assert.equal(data.form.useCustomModel, false);
+	assert.equal(data.form.referenceContext, true);
+	assert.equal(data.form.ruleShortcut, 'Ctrl+J');
+	assert.equal(data.form.ruleSet, 'legacy');
+	assert.equal(data.form.customRules, '[]');
+	assert.ok([...data.form.enhanceProvider].length > 0);
+	assert.ok(Buffer.byteLength(JSON.stringify(data), 'utf8') <= 32768);
+	cancel();
+
+	const longRules = JSON.stringify([
+		{ id: 'r1', name: '风格一', body: '规'.repeat(700), enabled: true, order: 0 },
+		{ id: 'r2', name: '风格二', body: '矩'.repeat(700), enabled: true, order: 1 },
+		{ id: 'r3', name: '风格三', body: '则'.repeat(700), enabled: true, order: 2 },
+	]);
+	assert.ok(longRules.length > 2000 && longRules.length <= 32000);
+	entry.options.config = { customRules: longRules };
+	const longData = [];
+	const cancelLong = panel.data({}, (value) => longData.push(value), { protocol: 1, locale: 'zh-CN' });
+	assert.equal(longData.length, 1);
+	assert.equal(longData[0].form.customRules, undefined, 'raw customRules is not emitted when read-only');
+	assert.match(longData[0].customRulesSummary, /^3 条自定义规则/);
+	assert.ok(Buffer.byteLength(JSON.stringify(longData[0]), 'utf8') <= 32768);
+	const view = await panel.view({}, PANEL_CAPS);
+	const stats = assertPanelViewWithinSchema(view, { expectedInputs: 15 });
+	assert.ok(stats.binds.every((bind) => bind !== 'data.form.customRules'), 'long customRules is not bound for editing');
+	const readOnlyField = (() => {
+		let found = null;
+		const walk = (value) => {
+			if (Array.isArray(value)) return value.forEach(walk);
+			if (value === null || typeof value !== 'object') return;
+			if (value.type === 'textField' && value.label === '自定义规则' && value.readOnly === true) found = value;
+			Object.values(value).forEach(walk);
+		};
+		walk(view);
+		return found;
+	})();
+	assert.ok(readOnlyField, 'customRules still covered as a read-only field');
+	assert.equal(readOnlyField.bind, undefined);
+	cancelLong();
+});
+
+await test('DSH Go settings panel save writes through settings.update, echoes saved values and stays inside effect limits', async () => {
+	const { ctx, panels } = makeNativeCtx({ llm: fakeLlm() });
+	const writes = [];
+	const entry = { options: { id: 'dsh-prompt-rewriter', config: {} } };
+	ctx.fiber = { entry };
+	ctx.settings = { update: async (ns, patch) => { writes.push({ ns, patch }); entry.options.config = { ...entry.options.config, ...patch }; } };
+	plugin.apply(ctx, {});
+	const panel = panels.get('settings');
+	const emitted = [];
+	const cancel = panel.data({}, (value) => emitted.push(value), { protocol: 1, locale: 'zh-CN' });
+	const values = panelFormFromData(emitted[0]);
+	values['data.form.useCustomModel'] = true;
+	values['data.form.enhanceProvider'] = 'p1';
+	values['data.form.enhanceModel'] = 'm-custom';
+	values['data.form.referenceContext'] = false;
+	values['data.form.ruleSet'] = 'intent-first';
+	values['data.form.ruleShortcut'] = ' Ctrl+K ';
+	values['data.form.predictEnabled'] = true;
+	values['data.form.predictUseCustomModel'] = true;
+	values['data.form.predictProvider'] = 'p1';
+	values['data.form.predictModel'] = 'fast-1';
+	const rules = JSON.stringify([{ id: 'x1', name: '新规则', body: '正文', enabled: true, order: 0 }]);
+	values['data.form.customRules'] = rules;
+
+	const effects = await panel.actions.save({}, { locale: 'zh-CN', action: 'save', value: { values } });
+	assertPanelEffects(effects);
+	assert.equal(writes.length, 1);
+	assert.equal(writes[0].ns, 'dsh-prompt-rewriter', 'writes to the short plugin entry id');
+	assert.deepEqual(writes[0].patch, {
+		customRules: JSON.stringify([{ id: 'x1', name: '新规则', body: '正文', enabled: true, order: 0 }]),
+		enhanceProvider: 'p1',
+		enhanceModel: 'm-custom',
+		useCustomModel: true,
+		referenceContext: false,
+		ruleShortcut: 'Ctrl+K',
+		ruleSet: 'intent-first',
+		predictEnabled: true,
+		predictUseCustomModel: true,
+		predictProvider: 'p1',
+		predictModel: 'fast-1',
+	});
+	const patchEffect = effects.find((effect) => effect.type === 'patch');
+	const toastEffect = effects.find((effect) => effect.type === 'toast');
+	assert.equal(patchEffect.data.form.useCustomModel, true);
+	assert.equal(patchEffect.data.form.referenceContext, false);
+	assert.equal(patchEffect.data.form.ruleShortcut, 'Ctrl+K');
+	assert.equal(patchEffect.data.form.predictProvider, 'p1');
+	assert.equal(patchEffect.data.form.predictModel, 'fast-1');
+	assert.equal(panelFormFromData(patchEffect.data)['data.form.enhanceProvider'], 'p1');
+	assert.equal(toastEffect.text, '已保存');
+	assert.ok(effects.some((effect) => effect.type === 'refresh'));
+	assert.ok(emitted.length >= 2, 'open panel feeds receive the saved data');
+	assert.equal(emitted.at(-1).form.referenceContext, false);
+	cancel();
+
+	const again = await panel.actions.save({}, { locale: 'zh-CN', action: 'save', value: { values } });
+	assertPanelEffects(again);
+	assert.equal(writes.length, 1, 'unchanged form does not write again');
+	const againToast = again.find((effect) => effect.type === 'toast');
+	assert.match(againToast.text, /没有需要保存的改动/);
+});
+
+await test('DSH Go settings panel save keeps long read-only custom rules untouched', async () => {
+	const { ctx, panels } = makeNativeCtx({ llm: fakeLlm() });
+	const longRules = JSON.stringify([{ id: 'r1', name: '长规则', body: '规'.repeat(2100), enabled: true, order: 0 }]);
+	assert.ok(longRules.length > 2000 && longRules.length <= 32000);
+	const writes = [];
+	const entry = { options: { id: 'dsh-prompt-rewriter', config: { customRules: longRules } } };
+	ctx.fiber = { entry };
+	ctx.settings = { update: async (ns, patch) => { writes.push({ ns, patch }); entry.options.config = { ...entry.options.config, ...patch }; } };
+	plugin.apply(ctx, {});
+	const panel = panels.get('settings');
+	const emitted = [];
+	const cancel = panel.data({}, (value) => emitted.push(value), { protocol: 1, locale: 'zh-CN' });
+	const values = panelFormFromData(emitted[0]);
+	assert.equal(values['data.form.customRules'], undefined);
+	values['data.form.referenceImages'] = false;
+	const effects = await panel.actions.save({}, { locale: 'zh-CN', action: 'save', value: { values } });
+	assertPanelEffects(effects);
+	assert.equal(writes.length, 1);
+	assert.deepEqual(writes[0].patch, { referenceImages: false });
+	assert.equal(entry.options.config.customRules, longRules, 'existing custom rules survive other saves');
+	cancel();
+});
+
+await test('DSH Go settings panel save rejects invalid values before writing and surfaces the reason', async () => {
+	const { ctx, panels } = makeNativeCtx({ llm: fakeLlm() });
+	const writes = [];
+	const entry = { options: { id: 'dsh-prompt-rewriter', config: {} } };
+	ctx.fiber = { entry };
+	ctx.settings = { update: async (ns, patch) => { writes.push({ ns, patch }); entry.options.config = { ...entry.options.config, ...patch }; } };
+	plugin.apply(ctx, {});
+	const panel = panels.get('settings');
+	const base = panelFormFromData((() => {
+		const emitted = [];
+		const cancel = panel.data({}, (value) => emitted.push(value), { protocol: 1, locale: 'zh-CN' });
+		cancel();
+		return emitted[0];
+	})());
+
+	const rejectWith = async (overrides, pattern) => {
+		const values = { ...base, ...overrides };
+		const effects = await panel.actions.save({}, { locale: 'zh-CN', action: 'save', value: { values } });
+		assertPanelEffects(effects);
+		const patch = effects.find((effect) => effect.type === 'patch');
+		const toast = effects.find((effect) => effect.type === 'toast');
+		assert.ok(patch && toast, 'validation failure returns a patch plus a toast');
+		assert.match(patch.data.notice, pattern);
+		assert.equal(patch.data.form.useCustomModel, false, 'rejected draft falls back to the stored form');
+		assert.ok(!('customRules' in (writes[0]?.patch ?? {})), 'no write happened');
+	};
+	await rejectWith({ 'data.form.ruleShortcut': 'bad combo!' }, /快捷键格式不正确/);
+	await rejectWith({ 'data.form.ruleSet': 'bogus' }, /规则集必须是 legacy、intent-first、workbuddy/);
+	await rejectWith({ 'data.form.referenceImages': 'yes' }, /referenceImages 必须是布尔值/);
+	await rejectWith({ 'data.form.customRules': 'not-json' }, /自定义规则不是有效的 JSON/);
+	assert.equal(writes.length, 0, 'invalid payloads never reach settings.update');
+
+	ctx.settings = { update: async () => { throw new Error('No configurable plugin entry "dsh-prompt-rewriter"'); } };
+	const failed = await panel.actions.save({}, { locale: 'zh-CN', action: 'save', value: { values: { ...base, 'data.form.useCustomModel': true } } });
+	assertPanelEffects(failed);
+	const failedPatch = failed.find((effect) => effect.type === 'patch');
+	assert.match(failedPatch.data.notice, /重启 DeepSeek Harness/);
+	assert.equal(failedPatch.data.form.useCustomModel, false, 'failed save does not echo an unsaved value');
+
+	ctx.settings = undefined;
+	const offline = await panel.actions.save({}, { locale: 'zh-CN', action: 'save', value: { values: { ...base, 'data.form.useCustomModel': true } } });
+	assertPanelEffects(offline);
+	assert.match(offline.find((effect) => effect.type === 'patch').data.notice, /未提供设置服务/);
+});
+
+await test('DSH Go settings panel ruleSet select includes enabled custom rules and tolerates an unavailable stored selection', async () => {
+	const { ctx, panels } = makeNativeCtx({ llm: fakeLlm() });
+	const customRules = JSON.stringify([
+		{ id: 'r1', name: '我的规则', body: 'rule body', enabled: true, order: 0 },
+		{ id: 'r2', name: '停用规则', body: 'rule body', enabled: false, order: 1 },
+	]);
+	const entry = { options: { id: 'dsh-prompt-rewriter', config: { customRules, ruleSet: 'custom:r1' } } };
+	ctx.fiber = { entry };
+	plugin.apply(ctx, {});
+	const panel = panels.get('settings');
+	const view = await panel.view({}, PANEL_CAPS);
+	const select = (() => {
+		let found = null;
+		const walk = (value) => {
+			if (Array.isArray(value)) return value.forEach(walk);
+			if (value === null || typeof value !== 'object') return;
+			if (value.type === 'select' && value.bind === 'data.form.ruleSet') found = value;
+			Object.values(value).forEach(walk);
+		};
+		walk(view);
+		return found;
+	})();
+	const values = select.options.map((option) => option.value);
+	assert.ok(values.includes('custom:r1'));
+	assert.ok(!values.includes('custom:r2'), 'disabled rule is not offered');
+	assert.equal(select.options.find((option) => option.value === 'custom:r1').label, '自定义：我的规则');
+
+	entry.options.config = { customRules, ruleSet: 'custom:gone' };
+	const staleView = await panel.view({}, PANEL_CAPS);
+	const staleSelect = (() => {
+		let found = null;
+		const walk = (value) => {
+			if (Array.isArray(value)) return value.forEach(walk);
+			if (value === null || typeof value !== 'object') return;
+			if (value.type === 'select' && value.bind === 'data.form.ruleSet') found = value;
+			Object.values(value).forEach(walk);
+		};
+		walk(staleView);
+		return found;
+	})();
+	assert.ok(staleSelect.options.some((option) => option.value === 'custom:gone' && option.label === '当前规则（不可用）'));
+	const emitted = [];
+	const cancel = panel.data({}, (value) => emitted.push(value), { protocol: 1, locale: 'zh-CN' });
+	const form = panelFormFromData(emitted[0]);
+	const writes = [];
+	ctx.settings = { update: async (ns, patch) => { writes.push({ ns, patch }); } };
+	const effects = await panel.actions.save({}, { locale: 'zh-CN', action: 'save', value: { values: { ...form, 'data.form.useCustomModel': true } } });
+	assertPanelEffects(effects);
+	assert.deepEqual(writes[0].patch, { useCustomModel: true }, 'an untouched unavailable ruleSet is not resubmitted');
+	cancel();
 });
 
 console.log(failures === 0 ? '\nALL HOST TESTS PASSED' : `\n${failures} HOST TEST(S) FAILED`);

@@ -2307,6 +2307,76 @@ function readScope(request) {
  * @param request - the browser request.
  * @returns the JSON envelope.
  */
+const BOOLEAN_SETTING_KEYS = new Set(['useCustomModel', 'referenceImages', 'referenceFiles', 'referenceContext', 'shortcutEnabled', 'ruleShortcutEnabled', 'predictEnabled', 'predictUseCustomModel']);
+
+/**
+ * Validate one settings payload and build the volatile patch to write.
+ * Shared by the browser settings route and the DSH Go settings panel so both
+ * reject bad input with the same messages.
+ * @param ctx - plugin context.
+ * @param config - resolved limits.
+ * @param payload - parsed JSON object carrying setting keys.
+ * @returns `{ ok: true, patch }` or `{ ok: false, message }`.
+ */
+function buildSettingsPatch(ctx, config, payload) {
+	const patch = {};
+	for (const key of SETTING_KEYS) {
+		if (payload?.[key] === undefined) continue;
+		if (key === 'customRules') {
+			// Validated here, not by the schema: one key carries the whole list.
+			const outcome = validateCustomRules(payload[key]);
+			if (!outcome.ok) return { ok: false, message: outcome.message };
+			patch[key] = outcome.text;
+			// The rule that is currently selected must stay usable: disabling or deleting it
+			// in the same write would leave the selection pointing at nothing. Refusing here
+			// keeps the failure visible instead of silently degrading to another playbook.
+			const selected = typeof payload.ruleSet === 'string' ? payload.ruleSet : readPreferences(ctx, config).ruleSet;
+			if (isRuleSelection(selected) && selected.startsWith(CUSTOM_RULE_PREFIX) && customRuleBody(selected, patch.customRules) === null) {
+				return { ok: false, message: '这条自定义规则正在使用，先切换到其他规则，再停用或删除它。' };
+			}
+			continue;
+		}
+		if (key === 'ruleSet') {
+			const value = payload[key];
+			if (RULE_SET_VALUES.has(value)) {
+				patch[key] = value;
+				continue;
+			}
+			// `customRules` is validated earlier in this same loop, so a selection made by
+			// the same write is checked against the list that will be active afterwards.
+			const listText = patch.customRules ?? readPreferences(ctx, config).customRules;
+			if (isRuleSelection(value) && customRuleBody(value, listText) !== null) {
+				patch[key] = value;
+				continue;
+			}
+			return { ok: false, message: '规则集必须是 legacy、intent-first、workbuddy，或一条已存在且启用的自定义规则。' };
+		}
+		if (key === 'ruleShortcut') {
+			const value = payload[key];
+			if (typeof value !== 'string') return { ok: false, message: '快捷键必须是字符串。' };
+			const combo = value.trim();
+			// Empty is a real choice: "no shortcut". Anything else has to look like
+			// modifiers plus one key, or the client listener could never match it and the
+			// row would silently stop working.
+			if (combo.length > 64) return { ok: false, message: '快捷键太长。' };
+			if (combo !== '' && !/^(?:[A-Za-z]+\+)*[A-Za-z0-9]+$/u.test(combo)) {
+				return { ok: false, message: '快捷键格式不正确，应形如 Ctrl+J。' };
+			}
+			patch[key] = combo;
+			continue;
+		}
+		if (BOOLEAN_SETTING_KEYS.has(key)) {
+			if (typeof payload[key] !== 'boolean') return { ok: false, message: `设置项 ${key} 必须是布尔值。` };
+			patch[key] = payload[key];
+			continue;
+		}
+		if (typeof payload[key] !== 'string') return { ok: false, message: `设置项 ${key} 必须是字符串。` };
+		patch[key] = payload[key].trim();
+	}
+	if (Object.keys(patch).length === 0) return { ok: false, message: '没有可保存的设置项。' };
+	return { ok: true, patch };
+}
+
 async function handleSettings(ctx, config, request) {
 	const settings = ctx.get('settings');
 	if (settings === undefined) return fail('SETTINGS_UNAVAILABLE', '当前运行环境未提供设置服务，无法保存选项。');
@@ -2330,62 +2400,9 @@ async function handleSettings(ctx, config, request) {
 	} catch {
 		return fail('BAD_REQUEST', '设置请求不是有效的 JSON。');
 	}
-	const patch = {};
-	const BOOLEAN_KEYS = new Set(['useCustomModel', 'referenceImages', 'referenceFiles', 'referenceContext', 'shortcutEnabled', 'ruleShortcutEnabled', 'predictEnabled', 'predictUseCustomModel']);
-	for (const key of SETTING_KEYS) {
-		if (payload?.[key] === undefined) continue;
-		if (key === 'customRules') {
-			// Validated here, not by the schema: one key carries the whole list.
-			const outcome = validateCustomRules(payload[key]);
-			if (!outcome.ok) return fail('BAD_REQUEST', outcome.message);
-			patch[key] = outcome.text;
-			// The rule that is currently selected must stay usable: disabling or deleting it
-			// in the same write would leave the selection pointing at nothing. Refusing here
-			// keeps the failure visible instead of silently degrading to another playbook.
-			const selected = typeof payload.ruleSet === 'string' ? payload.ruleSet : readPreferences(ctx, config).ruleSet;
-			if (isRuleSelection(selected) && selected.startsWith(CUSTOM_RULE_PREFIX) && customRuleBody(selected, patch.customRules) === null) {
-				return fail('BAD_REQUEST', '这条自定义规则正在使用，先切换到其他规则，再停用或删除它。');
-			}
-			continue;
-		}
-		if (key === 'ruleSet') {
-			const value = payload[key];
-			if (RULE_SET_VALUES.has(value)) {
-				patch[key] = value;
-				continue;
-			}
-			// `customRules` is validated earlier in this same loop, so a selection made by
-			// the same write is checked against the list that will be active afterwards.
-			const listText = patch.customRules ?? readPreferences(ctx, config).customRules;
-			if (isRuleSelection(value) && customRuleBody(value, listText) !== null) {
-				patch[key] = value;
-				continue;
-			}
-			return fail('BAD_REQUEST', '规则集必须是 legacy、intent-first、workbuddy，或一条已存在且启用的自定义规则。');
-		}
-		if (key === 'ruleShortcut') {
-			const value = payload[key];
-			if (typeof value !== 'string') return fail('BAD_REQUEST', '快捷键必须是字符串。');
-			const combo = value.trim();
-			// Empty is a real choice: "no shortcut". Anything else has to look like
-			// modifiers plus one key, or the client listener could never match it and the
-			// row would silently stop working.
-			if (combo.length > 64) return fail('BAD_REQUEST', '快捷键太长。');
-			if (combo !== '' && !/^(?:[A-Za-z]+\+)*[A-Za-z0-9]+$/u.test(combo)) {
-				return fail('BAD_REQUEST', '快捷键格式不正确，应形如 Ctrl+J。');
-			}
-			patch[key] = combo;
-			continue;
-		}
-		if (BOOLEAN_KEYS.has(key)) {
-			if (typeof payload[key] !== 'boolean') return fail('BAD_REQUEST', `设置项 ${key} 必须是布尔值。`);
-			patch[key] = payload[key];
-			continue;
-		}
-		if (typeof payload[key] !== 'string') return fail('BAD_REQUEST', `设置项 ${key} 必须是字符串。`);
-		patch[key] = payload[key].trim();
-	}
-	if (Object.keys(patch).length === 0) return fail('BAD_REQUEST', '没有可保存的设置项。');
+	const built = buildSettingsPatch(ctx, config, payload);
+	if (!built.ok) return fail('BAD_REQUEST', built.message);
+	const patch = built.patch;
 	// A stored pin SURVIVES turning the switch off. Clearing it would destroy the
 	// user's choice, so re-enabling would show "nothing selected" and force a
 	// re-pick. The switch only decides whether the pin is APPLIED (resolveRoute),
@@ -2425,6 +2442,293 @@ function describeSettingsFailure(error, ns) {
 		return '设置已在别处被修改，请关闭设置面板后重新打开再试。';
 	}
 	return `保存设置失败：${detail}`;
+}
+
+// ---------------------------------------------------------------------------
+// DSH Go embedded settings panel (plugin details page)
+// ---------------------------------------------------------------------------
+
+const DSH_GO_PANEL_ID = 'settings';
+const DSH_GO_PANEL_SAVE = 'save';
+const DSH_GO_PANEL_TEXT_MAX = 2000;
+const DSH_GO_FOLLOW_SESSION = '__follow_session__';
+// customRules is not an input here: one rule body can reach 4,000 characters,
+// the whole list 32,000, while one DSH Go textField accepts 2,000 at most.
+const DSH_GO_PANEL_KEYS = Object.freeze(SETTING_KEYS.filter((key) => key !== 'customRules'));
+
+function dshGoPanelEnglish(locale) {
+	return typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale);
+}
+
+function dshGoCustomRulesEditable(text) {
+	return typeof text === 'string' && [...text].length <= DSH_GO_PANEL_TEXT_MAX;
+}
+
+function dshGoPanelFormValues(preferences) {
+	const form = {};
+	for (const key of DSH_GO_PANEL_KEYS) form[key] = preferences[key];
+	form.enhanceProvider = typeof preferences.enhanceProvider === 'string' && preferences.enhanceProvider !== '' ? preferences.enhanceProvider : DSH_GO_FOLLOW_SESSION;
+	form.predictProvider = typeof preferences.predictProvider === 'string' && preferences.predictProvider !== '' ? preferences.predictProvider : DSH_GO_FOLLOW_SESSION;
+	form.enhanceModel = typeof preferences.enhanceModel === 'string' ? preferences.enhanceModel : '';
+	form.predictModel = typeof preferences.predictModel === 'string' ? preferences.predictModel : '';
+	if (dshGoCustomRulesEditable(preferences.customRules)) form.customRules = preferences.customRules;
+	return form;
+}
+
+function dshGoPanelCustomRulesSummary(text, en) {
+	const raw = typeof text === 'string' ? text : '';
+	const rules = parseCustomRules(raw).filter((entry) => entry !== null && typeof entry === 'object' && !Array.isArray(entry));
+	const chars = [...raw].length;
+	const names = rules
+		.map((entry) => (typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : (typeof entry.id === 'string' ? entry.id : '')))
+		.filter((name) => name !== '');
+	const listed = names.join(en ? ', ' : '、');
+	const head = en
+		? `${rules.length} custom rule(s), ${chars} characters${listed === '' ? '' : `: ${listed}`}`
+		: `${rules.length} 条自定义规则，${chars} 字符${listed === '' ? '' : `：${listed}`}`;
+	return [...head].slice(0, DSH_GO_PANEL_TEXT_MAX).join('');
+}
+
+function dshGoPanelRuleSetOptions(preferences, t) {
+	const options = [
+		{ label: t('旧版（稳定）', 'Legacy (stable)'), value: RULE_SET_LEGACY },
+		{ label: t('意图优先（实验中）', 'Intent-first (experimental)'), value: RULE_SET_INTENT_FIRST },
+		{ label: t('WorkBuddy（实验中）', 'WorkBuddy (experimental)'), value: RULE_SET_WORKBUDDY },
+	];
+	const seen = new Set(options.map((option) => option.value));
+	for (const entry of parseCustomRules(preferences.customRules)) {
+		if (entry === null || typeof entry !== 'object' || entry.enabled === false) continue;
+		if (typeof entry.id !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(entry.id)) continue;
+		const value = `${CUSTOM_RULE_PREFIX}${entry.id}`;
+		if (seen.has(value) || options.length >= 24) continue;
+		const name = typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : entry.id;
+		options.push({ label: [...t(`自定义：${name}`, `Custom: ${name}`)].slice(0, 200).join(''), value: value.slice(0, 200) });
+		seen.add(value);
+	}
+	if (typeof preferences.ruleSet === 'string' && preferences.ruleSet !== '' && !seen.has(preferences.ruleSet) && options.length < 24) {
+		options.push({ label: t('当前规则（不可用）', 'Current rule (unavailable)'), value: preferences.ruleSet.slice(0, 200) });
+	}
+	return options;
+}
+
+function dshGoPanelProviderOptions(llm, current, t) {
+	const options = [{ label: t('跟随当前会话', 'Follow the current session'), value: DSH_GO_FOLLOW_SESSION }];
+	const seen = new Set(['', DSH_GO_FOLLOW_SESSION]);
+	let providers = [];
+	try {
+		const listed = llm?.listProviders?.();
+		if (Array.isArray(listed)) providers = listed;
+	} catch {
+		providers = [];
+	}
+	for (const provider of providers) {
+		const id = typeof provider?.id === 'string' ? provider.id : '';
+		if (id === '' || seen.has(id) || options.length >= 24) continue;
+		const name = typeof provider?.name === 'string' && provider.name.trim() !== '' ? provider.name.trim() : id;
+		options.push({ label: [...name].slice(0, 200).join(''), value: [...id].slice(0, 200).join('') });
+		seen.add(id);
+	}
+	const currentValue = typeof current === 'string' && current !== '' ? current : DSH_GO_FOLLOW_SESSION;
+	if (!seen.has(currentValue) && options.length < 24) {
+		const label = [...currentValue].slice(0, 200).join('');
+		options.push({ label, value: label });
+	}
+	return options;
+}
+
+function dshGoPanelFallbackView(preferences, t) {
+	return {
+		v: 1,
+		type: 'stack',
+		title: t('增强设置', 'Enhance settings'),
+		children: [
+			{ type: 'text', text: t('当前 DSH Go 版本不支持在插件详情页编辑设置，请更新 DSH Go 后再试。', 'This DSH Go version cannot edit these settings here. Please update DSH Go and try again.') },
+			{
+				type: 'keyValue',
+				items: [
+					[t('增强规则版本', 'Rule set'), preferences.ruleSet],
+					[t('参考之前的对话', 'Use earlier messages'), preferences.referenceContext ? t('开启', 'On') : t('关闭', 'Off')],
+				],
+			},
+		],
+	};
+}
+
+function buildDshGoSettingsView(ctx, config, caps, llm = ctx.llm) {
+	const en = dshGoPanelEnglish(caps?.locale);
+	const t = (zh, english) => (en ? english : zh);
+	const preferences = readPreferences(ctx, config);
+	const components = Array.isArray(caps?.components) ? caps.components : [];
+	const supportsForm = ['form', 'textField', 'toggle', 'select'].every((component) => components.includes(component));
+	if (!supportsForm) return dshGoPanelFallbackView(preferences, t);
+	const customEditable = dshGoCustomRulesEditable(preferences.customRules);
+	const bind = (key) => `data.form.${key}`;
+	const toggle = (key, label) => ({ type: 'toggle', label, bind: bind(key) });
+	const section = (text) => ({ type: 'text', text, style: { size: 'subtitle', weight: 'semibold' } });
+	const hint = (text) => ({ type: 'text', text, style: { size: 'caption', color: 'gray' } });
+	const textField = (key, label, extra = {}) => ({ type: 'textField', label, bind: bind(key), ...extra });
+	const children = [
+		hint(t('设置保存在当前引擎，修改后点「保存设置」生效。', 'Settings are stored on this engine. Change a value, then tap Save settings.')),
+		section(t('模型', 'Model')),
+		toggle('useCustomModel', t('用哪个模型改写', 'Which model rewrites')),
+		{
+			type: 'select',
+			label: t('改写服务商', 'Rewrite provider'),
+			bind: bind('enhanceProvider'),
+			options: dshGoPanelProviderOptions(llm, preferences.enhanceProvider, t),
+		},
+		textField('enhanceModel', t('改写模型', 'Rewrite model'), {
+			maxLength: 200,
+			placeholder: t('留空跟随当前会话', 'Empty follows the current session'),
+		}),
+		section(t('增强规则与参考内容', 'Rules and references')),
+		{
+			type: 'select',
+			label: t('增强规则版本', 'Enhancement rule set'),
+			bind: bind('ruleSet'),
+			options: dshGoPanelRuleSetOptions(preferences, t),
+		},
+		toggle('referenceContext', t('参考之前的对话', 'Use earlier messages')),
+		toggle('referenceImages', t('参考输入框里的图片', 'Use images in the composer')),
+		toggle('referenceFiles', t('参考附件内容', 'Use attachment content')),
+	];
+	if (customEditable) {
+		children.push(
+			textField('customRules', t('自定义规则', 'Custom rules'), {
+				multiline: true,
+				maxLines: 6,
+				maxLength: DSH_GO_PANEL_TEXT_MAX,
+				placeholder: '[]',
+			}),
+			hint(t('JSON 数组，最多 10 条；总长超过 2000 字时需在网页版/桌面端设置页编辑。', 'JSON array, at most 10 rules; lists longer than 2,000 characters must be edited on the web/desktop settings page.')),
+		);
+	} else {
+		children.push(
+			{
+				type: 'textField',
+				label: t('自定义规则', 'Custom rules'),
+				readOnly: true,
+				multiline: true,
+				maxLines: 2,
+				maxLength: DSH_GO_PANEL_TEXT_MAX,
+				value: { $: 'data.customRulesSummary' },
+			},
+			hint(t('自定义规则总长超过 2000 字，手机面板只读显示；请在网页版/桌面端设置页编辑。', 'Custom rules exceed the 2,000-character mobile input limit and are shown read-only here; edit them on the web/desktop settings page.')),
+		);
+	}
+	children.push(
+		section(t('快捷键', 'Shortcuts')),
+		toggle('shortcutEnabled', t('增强快捷键', 'Enhance shortcut')),
+		toggle('ruleShortcutEnabled', t('规则集快捷键开关', 'Rule-set shortcut switch')),
+		textField('ruleShortcut', t('规则集快捷键', 'Rule-set shortcut'), {
+			maxLength: 64,
+			placeholder: t('例如 Ctrl+J；留空表示不绑定', 'e.g. Ctrl+J; leave empty to unbind'),
+		}),
+		section(t('提示词预测', 'Prompt predictions')),
+		toggle('predictEnabled', t('显示输入预测', 'Show prompt predictions')),
+		toggle('predictUseCustomModel', t('用哪个模型预测', 'Which model predicts')),
+		{
+			type: 'select',
+			label: t('预测服务商', 'Prediction provider'),
+			bind: bind('predictProvider'),
+			options: dshGoPanelProviderOptions(llm, preferences.predictProvider, t),
+		},
+		textField('predictModel', t('预测模型', 'Prediction model'), {
+			maxLength: 200,
+			placeholder: t('留空跟随当前会话', 'Empty follows the current session'),
+		}),
+	);
+	return {
+		v: 2,
+		type: 'stack',
+		title: t('增强设置', 'Enhance settings'),
+		accent: 'app',
+		style: { gap: 'M' },
+		children: [
+			{
+				type: 'form',
+				label: t('增强设置', 'Enhance settings'),
+				submit: DSH_GO_PANEL_SAVE,
+				submitLabel: t('保存设置', 'Save settings'),
+				children,
+			},
+			{ type: 'callout', tone: 'info', text: { $: 'data.notice' } },
+		],
+	};
+}
+
+function dshGoPanelData(ctx, config, locale, override) {
+	const en = dshGoPanelEnglish(locale);
+	const preferences = { ...readPreferences(ctx, config), ...(override ?? {}) };
+	const customEditable = dshGoCustomRulesEditable(preferences.customRules);
+	const notice = en
+		? customEditable
+			? 'Settings are stored on this engine. Tap Save settings to apply changes.'
+			: 'Settings are stored on this engine. Custom rules over 2,000 characters are read-only here.'
+		: customEditable
+			? '设置保存在当前引擎。修改后点「保存设置」生效。'
+			: '设置保存在当前引擎。超过 2000 字的自定义规则在手机面板只读显示。';
+	return {
+		form: dshGoPanelFormValues(preferences),
+		customRulesSummary: dshGoPanelCustomRulesSummary(preferences.customRules, en),
+		notice,
+	};
+}
+
+function dshGoPanelToast(text) {
+	const chars = [...String(text ?? '')];
+	return chars.length <= DSH_GO_TOAST_CHARS ? chars.join('') : `${chars.slice(0, DSH_GO_TOAST_CHARS - 1).join('')}…`;
+}
+
+async function saveDshGoPanelSettings(ctx, config, event, publish) {
+	const en = dshGoPanelEnglish(event?.locale);
+	const t = (zh, english) => (en ? english : zh);
+	const preferences = readPreferences(ctx, config);
+	const reject = (message) => [
+		{ type: 'patch', data: { ...dshGoPanelData(ctx, config, event?.locale), notice: message } },
+		{ type: 'toast', text: dshGoPanelToast(message) },
+	];
+	const values = event?.value?.values;
+	if (values === null || typeof values !== 'object' || Array.isArray(values)) {
+		return reject(t('没有可保存的设置项。', 'No settings to save.'));
+	}
+	const payload = {};
+	for (const key of SETTING_KEYS) {
+		if (key === 'customRules' && !dshGoCustomRulesEditable(preferences.customRules)) continue;
+		const raw = values[`data.form.${key}`];
+		if (raw === undefined) continue;
+		const proposed = key === 'enhanceProvider' || key === 'predictProvider'
+			? (raw === DSH_GO_FOLLOW_SESSION ? '' : raw)
+			: raw;
+		const current = preferences[key];
+		const changed = typeof proposed === 'string' && typeof current === 'string'
+			? proposed.trim() !== current.trim()
+			: proposed !== current;
+		if (changed) payload[key] = proposed;
+	}
+	if (Object.keys(payload).length === 0) {
+		return [
+			{ type: 'patch', data: { ...dshGoPanelData(ctx, config, event?.locale), notice: t('没有需要保存的改动。', 'No changes to save.') } },
+			{ type: 'toast', text: t('没有需要保存的改动。', 'No changes to save.') },
+		];
+	}
+	const built = buildSettingsPatch(ctx, config, payload);
+	if (!built.ok) return reject(built.message);
+	const settings = ctx.get('settings');
+	if (settings === undefined) return reject(t('当前运行环境未提供设置服务，无法保存选项。', 'The settings service is unavailable; nothing was saved.'));
+	const ns = settingsNamespace(ctx);
+	if (ns === undefined) return reject(t('无法定位插件配置项，无法保存选项。', 'Could not locate this plugin configuration; nothing was saved.'));
+	try {
+		await settings.update(ns, built.patch);
+	} catch (error) {
+		return reject(describeSettingsFailure(error, ns));
+	}
+	if (typeof publish === 'function') publish(built.patch);
+	return [
+		{ type: 'patch', data: dshGoPanelData(ctx, config, event?.locale, built.patch) },
+		{ type: 'refresh' },
+		{ type: 'toast', text: t('已保存', 'Saved') },
+	];
 }
 
 /**
@@ -2492,6 +2796,31 @@ export function apply(ctx, rawConfig) {
 				nativeRewrite(scope, config, draft, sessionId, locale, lifetime.signal, windowCache)),
 			'dsh-prompt-rewriter: DSH Go composer action',
 		);
+		// The app renders this panel inside the plugin details page (Settings →
+		// Capabilities → Plugins → Prompt Enhance), not as a second composer capsule.
+		// Saving reuses buildSettingsPatch + settings.update, the browser route's path.
+		// A panel only exists on bridge protocol v1 apps that support panels.
+		if (typeof scope.dshGo.panel === 'function') {
+			const panelFeeds = new Set();
+			const publishPanel = (override) => {
+				for (const entry of panelFeeds) entry.emit(dshGoPanelData(ctx, config, entry.locale, override));
+			};
+			scope.effect(
+				() => scope.dshGo.panel(DSH_GO_PANEL_ID, {
+					view: (_panelScope, caps) => buildDshGoSettingsView(ctx, config, caps, scope.llm),
+					data: (_panelScope, emit, caps) => {
+						const entry = { emit, locale: caps?.locale ?? '' };
+						panelFeeds.add(entry);
+						emit(dshGoPanelData(ctx, config, entry.locale));
+						return () => panelFeeds.delete(entry);
+					},
+					actions: {
+						[DSH_GO_PANEL_SAVE]: (_panelScope, event) => saveDshGoPanelSettings(ctx, config, event, publishPanel),
+					},
+				}),
+				'dsh-prompt-rewriter: DSH Go settings panel',
+			);
+		}
 	});
 	ctx.inject(['llm', 'commands'], (scope) => {
 		scope.effect(

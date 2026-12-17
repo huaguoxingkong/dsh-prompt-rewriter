@@ -9,6 +9,10 @@
 
 **中文**
 
+### 新增
+
+- 新增 DSH Go 手机本机引擎的「增强设置」内嵌面板：在 DSH Go 的 设置 → 能力 → 插件 → 提示词增强 详情页里可直接修改并保存 15 个设置字段（8 个开关、增强规则版本、规则集快捷键、改写服务商/模型、预测服务商/模型、自定义规则）；自定义规则总长不超过 2000 字时可直接编辑 JSON，超过 2000 字（单框上限 2000 字、规则列表上限 32000 字）时只读显示规则条数与总字数。沿用现有设置写入与校验路径；保留原有「增强提示词」胶囊按钮，不新增第二个按钮或 composer.strip。
+
 ### 变更
 
 - README 中英两版新增 DSH Go 官方市场徽章，「30 秒上手」与「DSH Go」两节补充在 DSH Go App 的插件市场搜索「提示词增强」安装 1.12.0；原有终端安装方式与能力边界说明保留；并按 dsh-plugin.org 要求补充收录授权声明（This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.）。
@@ -18,6 +22,10 @@
 - DSH Go 原生设置页的 15 个配置字段补上了中英双语标签：此前字段缺少说明，原生表单只能把字段名转成英文（如 Use custom model）；现在中文界面显示「用哪个模型改写」等中文标签，英文界面显示对应英文。
 
 **English**
+
+### Added
+
+- Added the embedded "Enhance settings" panel on the DSH Go on-device engine: in Settings → Capabilities → Plugins → Prompt Enhance, all 15 settings (the 8 switches, enhancement rule set, rule-set shortcut, rewrite provider/model, prediction provider/model and custom-model switches, plus custom rules) can be edited and saved directly on the plugin details page. Custom rules are an editable JSON field while the stored list fits the 2,000-character input cap and show read-only rule count and length above it (individual rule bodies can reach 4,000 characters and the list 32,000). Saving reuses the existing validation and settings write path; the existing "Rewrite" composer capsule stays the only one, with no second capsule or composer strip.
 
 ### Changed
 

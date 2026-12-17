@@ -1,6 +1,6 @@
 {
   "name": "dsh-prompt-rewriter",
-  "version": "1.12.1-dev.2",
+  "version": "1.13.0-dev.1",
   "description": "One-click prompt enhancement beside the DeepSeek Harness composer: rewrites a draft in place without sending it.",
   "type": "module",
   "icon": "icon.svg",
@@ -66,6 +66,20 @@
             "en": "Rewrite"
           },
           "icon": "sparkle"
+        }
+      ],
+      "panels": [
+        {
+          "id": "settings",
+          "title": {
+            "zh": "增强设置",
+            "en": "Enhance settings"
+          },
+          "icon": "settings",
+          "placement": [
+            "plugin",
+            "chat.panel"
+          ]
         }
       ]
     }
