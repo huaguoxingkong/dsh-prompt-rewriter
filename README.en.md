@@ -7,6 +7,7 @@ English | [中文](README.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.2%2B-4b6bfb.svg)](https://github.com/deepseek-ai)
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/huaguoxingkong/dsh-prompt-rewriter)
+[![DSH Go Market](https://img.shields.io/badge/DSH%20Go-Market-4b6bfb.svg)](https://github.com/ccch1mneyyy/dsh-go-market)
 
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 [![DSH Plugin Hub](https://dshpluginhub.ai/badges/plugins/dsh-prompt-rewriter.svg)](https://dshpluginhub.ai/plugins/dsh-prompt-rewriter)
@@ -55,6 +56,7 @@ Requires DeepSeek Harness (desktop or Web) and `node >= 22`. The settings live u
 
 **Other ways to install**
 
+- DSH Go App: open the plugin market, search for “Prompt Enhance”, and install 1.12.0 — no terminal needed.
 - From source: `dsh plugin --profile web add github:huaguoxingkong/dsh-prompt-rewriter`. It runs the build step and may ask for permission the first time.
 - From a Release zip: download it from [Releases](https://github.com/huaguoxingkong/dsh-prompt-rewriter/releases), unzip, then `npm install && dsh plugin --profile web add .`.
 
@@ -62,7 +64,9 @@ Requires DeepSeek Harness (desktop or Web) and `node >= 22`. The settings live u
 
 ## DSH Go
 
-Install on a **DSH Go engine with the native plugin bridge**, such as the app's on-device engine. In the app's terminal, from the extracted or checked-out plugin directory, run:
+In the **DSH Go App plugin market**, search for “Prompt Enhance” and install 1.12.0 ([official market entry](https://github.com/ccch1mneyyy/dsh-go-market/blob/main/plugins/dsh-prompt-rewriter.json)) — no terminal needed.
+
+You can also install manually on a **DSH Go engine with the native plugin bridge**, such as the app's on-device engine. In the app's terminal, from the extracted or checked-out plugin directory, run:
 
 ```sh
 npm install --ignore-scripts
