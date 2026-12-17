@@ -5,19 +5,35 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
-## [Unreleased]
+## [1.13.0] - 2026-12-17
 
 **中文**
+
+### 新增
+
+- 新增 DSH Go 手机本机引擎的「增强设置」内嵌面板：在 DSH Go 的 设置 → 能力 → 插件 → 提示词增强 详情页里可直接修改并保存 15 个设置字段（8 个开关、增强规则版本、规则集快捷键、改写服务商/模型、预测服务商/模型、自定义规则）；自定义规则总长不超过 2000 字时可直接编辑 JSON，超过 2000 字（单框上限 2000 字、规则列表上限 32000 字）时只读显示规则条数与总字数。沿用现有设置写入与校验路径；保留原有「增强提示词」胶囊按钮，不新增第二个按钮或 composer.strip。
 
 ### 变更
 
 - README 中英两版新增 DSH Go 官方市场徽章，「30 秒上手」与「DSH Go」两节补充在 DSH Go App 的插件市场搜索「提示词增强」安装 1.12.0；原有终端安装方式与能力边界说明保留；并按 dsh-plugin.org 要求补充收录授权声明（This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.）。
 
+### 修复
+
+- DSH Go 原生设置页的 15 个配置字段补上了中英双语标签：此前字段缺少说明，原生表单只能把字段名转成英文（如 Use custom model）；现在中文界面显示「用哪个模型改写」等中文标签，英文界面显示对应英文。
+
 **English**
+
+### Added
+
+- Added the embedded "Enhance settings" panel on the DSH Go on-device engine: in Settings → Capabilities → Plugins → Prompt Enhance, all 15 settings (the 8 switches, enhancement rule set, rule-set shortcut, rewrite provider/model, prediction provider/model and custom-model switches, plus custom rules) can be edited and saved directly on the plugin details page. Custom rules are an editable JSON field while the stored list fits the 2,000-character input cap and show read-only rule count and length above it (individual rule bodies can reach 4,000 characters and the list 32,000). Saving reuses the existing validation and settings write path; the existing "Rewrite" composer capsule stays the only one, with no second capsule or composer strip.
 
 ### Changed
 
 - Both READMEs now show the DSH Go official market badge, and the Quick start and DSH Go sections note that searching the DSH Go App plugin market for "Prompt Enhance" installs 1.12.0; the existing terminal install steps and capability limits are unchanged. They also include the listing statement required by dsh-plugin.org: This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
+### Fixed
+
+- Added bilingual labels to all 15 configuration fields on the DSH Go native settings page: without field descriptions the native form humanized the field names into English (e.g. "Use custom model"); the Chinese UI now shows Chinese labels such as "用哪个模型改写" and the English UI shows the matching English labels.
 
 ## [1.12.0] - 2026-12-16
 

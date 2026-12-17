@@ -77,6 +77,8 @@ dsh plugin --profile web add "$PWD"
 
 Keep the installation directory in place. Restart the in-app engine after updating code that is already loaded. Open a chat, type a draft, and tap **Rewrite** above the composer. Allow draft access when prompted. The result is copied to the clipboard: select and replace the original draft by pasting, then send it yourself if you wish. You can keep typing while the rewrite runs; it never edits or sends your draft.
 
+On newer DSH Go builds with plugin details pages, open Settings → Capabilities → Plugins → Prompt Enhance and use the embedded **Enhance settings** panel to edit and save the model, rule set, references, shortcut and prompt-prediction settings right there; no extra composer capsule is added. Custom rules over the panel's 2,000-character input cap are shown read-only with their rule count and length; edit them on the web or desktop settings page.
+
 The native action uses the same model, rules and conversation-context preferences as the Web action. It receives only the draft text, not unsent composer attachments. DSH Go supports inserting and copying, but does not expose a replace-draft effect, so the native action uses the clipboard. Results over its 8,000-character Unicode limit are reported, not truncated. The action requires a bridge with deferred effects (0.3.0+) and does not appear on hosts or relays that lack the bridge routes. In-place rewriting and undo on Desktop and Web are unchanged. See [DSH Go host compatibility](https://github.com/ccch1mneyyy/dsh-Go/blob/main/docs/plugins/en/hosts.md).
 
 ## Who it is for
