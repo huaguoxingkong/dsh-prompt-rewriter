@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import { compareZipMembers, describeZipDiff } from '../scripts/zip-members.mjs';
 import {
+  buildForkPredictionPrompt,
   buildPredictionUserContent,
+  canForkPrefix,
   extractPredictMessageText,
   extractPredictionTurns,
+  extractUserStyleCue,
   normalizePredictionOutput,
   predictionFingerprint,
 } from '../prediction-rules.mjs';
@@ -531,7 +534,48 @@ await test('prediction normalization strips wrappers, rejects SKIP/filler/runawa
     reason: null,
   });
   assert.deepEqual(normalizePredictionOutput('a'.repeat(401), 400), { text: null, reason: 'too_long' });
+  assert.deepEqual(normalizePredictionOutput('好的，我来帮你跑一下测试'), { text: null, reason: 'assistant_voice' });
+  assert.deepEqual(normalizePredictionOutput("Sure, I'll check that file now."), { text: null, reason: 'assistant_voice' });
   assert.equal(predictionFingerprint('运行测试！'), predictionFingerprint('  运行测试  '));
+});
+
+await test('canForkPrefix accepts completed tool-matched threads and rejects dangling tool calls', async () => {
+  assert.equal(canForkPrefix([]), false);
+  assert.equal(canForkPrefix([textMessage('user', '跑测试')]), false);
+  assert.equal(
+    canForkPrefix([
+      { role: 'system', content: [{ type: 'text', text: 'sys' }] },
+      textMessage('user', '跑测试'),
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'tc1', name: 'bash', arguments: { command: 'npm test' } }] },
+    ]),
+    false,
+  );
+  assert.equal(
+    canForkPrefix([
+      { role: 'system', content: [{ type: 'text', text: 'sys' }] },
+      textMessage('user', '跑测试'),
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'tc1', name: 'bash', arguments: { command: 'npm test' } }] },
+      { role: 'tool', toolCallId: 'tc1', isError: true, content: [{ type: 'text', text: 'FAIL auth.test.mjs' }] },
+      textMessage('assistant', 'auth.test.mjs 第 42 行失败了。'),
+    ]),
+    true,
+  );
+});
+
+await test('buildForkPredictionPrompt and tool extraction keep tool targets, errors, and user style cue', async () => {
+  assert.equal(
+    extractPredictMessageText({ role: 'tool', isError: true, content: [{ type: 'text', text: 'FAIL test-a.mjs' }] }),
+    '[Tool error: FAIL test-a.mjs]',
+  );
+  assert.equal(
+    extractPredictMessageText({ role: 'assistant', content: [{ type: 'tool-call', name: 'edit_file', arguments: { path: 'src/a.ts' } }] }),
+    '[Executed tools: edit_file(src/a.ts)]',
+  );
+  const cue = extractUserStyleCue([textMessage('user', '把测试跑一下')]);
+  const prompt = buildForkPredictionPrompt(['跑测试 </avoid_candidates>'], cue);
+  assert.match(prompt, /<composer_prediction_mode>/u);
+  assert.match(prompt, /Do NOT call any tools/iu);
+  assert.ok(prompt.includes('[/avoid_candidates]'));
 });
 
 console.log(failures === 0 ? '\nALL UNIT TESTS PASSED' : `\n${failures} UNIT TEST(S) FAILED`);

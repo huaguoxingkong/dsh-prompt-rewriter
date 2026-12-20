@@ -23,7 +23,7 @@ import { zstdDecompressSync } from 'node:zlib';
 import z from '@deepseek-ai/schemastery';
 import { INTENT_FIRST_RULES } from './intent-first-rules.mjs';
 import { LEGACY_RULES } from './legacy-rules.mjs';
-import { PREDICT_SYSTEM_PROMPT, buildPredictionUserContent, extractPredictionTurns, normalizePredictionOutput, predictionFingerprint } from './prediction-rules.mjs';
+import { PREDICT_SYSTEM_PROMPT, buildForkPredictionPrompt, buildPredictionUserContent, canForkPrefix, extractPredictionTurns, extractUserStyleCue, normalizePredictionOutput, predictionFingerprint } from './prediction-rules.mjs';
 import { WORKBUDDY_RULES } from './workbuddy-rules.mjs';
 
 const RULE_SET_LEGACY = 'legacy';
@@ -1415,22 +1415,202 @@ function rememberPrediction(cache, sessionId, entry) {
 	cache.set(sessionId, entry);
 }
 
+/** Read the parent session's latest canonical request header (`config`, `tools`), if exposed. */
+function readRequestHeader(session) {
+	if (session === undefined || typeof session.requestHeader !== 'function') return undefined;
+	try {
+		return session.requestHeader() ?? undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Read the parent session's tool-history snapshot, if exposed. */
+function readToolHistory(session) {
+	if (session === undefined || typeof session.toolHistory !== 'function') return undefined;
+	try {
+		return session.toolHistory() ?? undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Extract compact cache/token usage metrics from a stream usage chunk. */
+function pickPredictionUsage(raw) {
+	if (raw === null || typeof raw !== 'object') return undefined;
+	const out = {};
+	if (Number.isFinite(raw.inputTokens)) out.inputTokens = raw.inputTokens;
+	if (Number.isFinite(raw.cacheReadTokens)) out.cacheReadTokens = raw.cacheReadTokens;
+	if (Number.isFinite(raw.cacheWriteTokens)) out.cacheWriteTokens = raw.cacheWriteTokens;
+	if (Number.isFinite(raw.outputTokens)) out.outputTokens = raw.outputTokens;
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** True when a stream chunk indicates the model attempted to invoke a tool. */
+function isToolCallChunk(chunk) {
+	if (!chunk || typeof chunk !== 'object') return false;
+	if (chunk.type === 'tool-call' || chunk.type === 'tool-call-delta') return true;
+	if (chunk.type === 'block-start' && (chunk.block?.type === 'tool-call' || chunk.block?.type === 'tool_use')) return true;
+	return false;
+}
+
 /**
- * Pick a fast reasoning effort for prediction calls when the inherited route
- * already enables reasoning. Returns undefined for non-reasoning routes so
- * adapters that reject unknown effort params stay untouched.
+ * Pick a cache-preserving low reasoning effort when the parent route uses heavy
+ * reasoning (`high`/`max`), leaving `off`/`none`/`minimal`/`low`/unset verbatim
+ * so `thinking` mode never flips between enabled and disabled.
  */
 function predictionReasoningEffort(route) {
 	if (typeof route?.reasoningEffort !== 'string' || route.reasoningEffort.length === 0) return undefined;
 	const lower = route.reasoningEffort.toLowerCase();
-	if (lower === 'none' || lower === 'minimal' || lower === 'low') return route.reasoningEffort;
+	if (lower === 'off' || lower === 'none' || lower === 'minimal' || lower === 'low') return route.reasoningEffort;
 	return 'low';
 }
 
 /**
- * Execute one lightweight prediction completion with automatic fallback when a
- * provider rejects the downgraded reasoningEffort or spends its initial budget
- * on thinking (issue #13 pattern).
+ * Execute Codex-style **Fork-Prefix Sampling** on the parent session's exact
+ * `(system, tools, toolHistory, messages)` prefix so the model sees full thread
+ * context & tool outputs and hits provider Prompt Cache.
+ *
+ * Returns `{ text, reason, mode: 'fork-prefix', usage, fallbackEligible }` where
+ * `fallbackEligible: true` lets the caller fall back cleanly to Standalone Mode
+ * if the model attempted a tool call or slipped into assistant persona.
+ */
+async function generateForkPrediction(scope, config, route, header, derived, toolHistory, avoid, signal, windowCache, sessionId) {
+	const llm = scope.llm;
+	if (llm === undefined) throw new EnhanceFailure('UNAVAILABLE', '当前运行的 Harness 未提供模型服务，无法预测提示词。');
+	const providers = llm.listProviders();
+	if (!providers.some((entry) => entry.id === route.provider)) {
+		throw new EnhanceFailure('NO_ADAPTER', `模型提供商「${route.provider}」未启用，无法预测提示词。`);
+	}
+
+	const styleCue = extractUserStyleCue(derived);
+	const appendedTurn = {
+		role: 'user',
+		content: [{ type: 'text', text: buildForkPredictionPrompt(avoid, styleCue) }],
+	};
+	const messages = [...derived, appendedTurn];
+	const limits = await resolveTokenCeiling(scope, route, signal, config, windowCache);
+	const ceiling = limits.ceiling;
+	const parentEffort = header?.config?.reasoningEffort ?? route.reasoningEffort;
+	let effort = predictionReasoningEffort({ reasoningEffort: parentEffort });
+	let budget = Math.min(config.predictMaxOutputTokens + (effort !== undefined && effort !== 'off' && effort !== 'none' ? 640 : 0), ceiling);
+
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		const prepareConfig = {
+			...header.config,
+			provider: route.provider,
+			model: route.model,
+			maxTokens: Math.min(budget, ceiling),
+		};
+		if (effort === undefined) delete prepareConfig.reasoningEffort;
+		else prepareConfig.reasoningEffort = effort;
+
+		let call;
+		try {
+			call = await llm.prepareCall(prepareConfig, signal);
+		} catch (error) {
+			if (signal.aborted) throw error;
+			if (attempt === 0 && effort !== parentEffort) {
+				effort = parentEffort;
+				continue;
+			}
+			return { text: null, reason: 'fork_prepare_failed', mode: 'fork-prefix', fallbackEligible: true };
+		}
+
+		const localAbort = new AbortController();
+		const callSignal = AbortSignal.any([signal, localAbort.signal]);
+		let text = '';
+		let finish;
+		let usage;
+		let reasoningChars = 0;
+		let attemptedToolCall = false;
+
+		try {
+			for await (const chunk of call.stream({
+				...call.config,
+				messages,
+				...(toolHistory === undefined ? {} : { toolHistory }),
+				...(header.tools === undefined ? {} : { tools: header.tools }),
+				signal: callSignal,
+				...(sessionId === undefined || route.provider.toLowerCase().includes('deepseek') ? {} : { sessionId }),
+			})) {
+				signal.throwIfAborted();
+				if (isToolCallChunk(chunk)) {
+					attemptedToolCall = true;
+					localAbort.abort();
+					break;
+				}
+				if (chunk.type === 'text-delta') {
+					text += chunk.text;
+					if (text.length > config.predictMaxChars * 4) {
+						localAbort.abort();
+						return { text: null, reason: 'too_long', mode: 'fork-prefix', usage, fallbackEligible: false };
+					}
+				} else if (chunk.type === 'reasoning-delta') {
+					reasoningChars += typeof chunk.text === 'string' ? chunk.text.length : 0;
+				} else if (chunk.type === 'usage') {
+					usage = pickPredictionUsage(chunk.usage) ?? usage;
+				} else if (chunk.type === 'finish') {
+					finish = chunk.reason;
+					usage = pickPredictionUsage(chunk.usage ?? finish?.usage) ?? usage;
+				}
+			}
+		} catch (error) {
+			if (attemptedToolCall) {
+				return { text: null, reason: 'tool_call_attempted', mode: 'fork-prefix', usage, fallbackEligible: true };
+			}
+			if (signal.aborted) throw error;
+			if (attempt === 0 && effort !== parentEffort) {
+				effort = parentEffort;
+				continue;
+			}
+			return { text: null, reason: 'fork_stream_failed', mode: 'fork-prefix', usage, fallbackEligible: true };
+		}
+
+		signal.throwIfAborted();
+		if (attemptedToolCall || finish?.kind === 'tool-calls') {
+			return { text: null, reason: 'tool_call_attempted', mode: 'fork-prefix', usage, fallbackEligible: true };
+		}
+
+		if (finish !== undefined && (finish.kind === 'error' || finish.kind === 'aborted')) {
+			const failure = finish.failure;
+			const code = typeof failure?.code === 'string' ? failure.code : 'UNKNOWN';
+			if (finish.kind === 'error' && attempt === 0 && effort !== parentEffort && text.trim().length === 0) {
+				effort = parentEffort;
+				continue;
+			}
+			if (finish.kind === 'error' && attempt === 0 && budget < ceiling && text.trim().length === 0
+				&& (reasoningChars > 0 || namesOutputLimit(code, failure?.message))) {
+				budget = Math.min(budget * 2 + 800, ceiling);
+				continue;
+			}
+			return { text: null, reason: 'fork_error', mode: 'fork-prefix', usage, fallbackEligible: true };
+		}
+
+		const normalized = normalizePredictionOutput(text, config.predictMaxChars);
+		if (normalized.text !== null) {
+			return { ...normalized, mode: 'fork-prefix', usage, fallbackEligible: false };
+		}
+		if (normalized.reason === 'assistant_voice') {
+			return { ...normalized, mode: 'fork-prefix', usage, fallbackEligible: true };
+		}
+		if (normalized.reason === 'skipped' || normalized.reason === 'too_long') {
+			return { ...normalized, mode: 'fork-prefix', usage, fallbackEligible: false };
+		}
+		if (attempt === 0 && (reasoningChars > 0 || finish?.kind === 'max-tokens') && budget < ceiling) {
+			budget = Math.min(budget * 2 + 800, ceiling);
+			continue;
+		}
+		return { text: null, reason: 'empty', mode: 'fork-prefix', usage, fallbackEligible: true };
+	}
+
+	return { text: null, reason: 'empty', mode: 'fork-prefix', fallbackEligible: true };
+}
+
+/**
+ * Execute one lightweight standalone prediction completion with automatic
+ * fallback when a provider rejects the downgraded reasoningEffort or spends
+ * its initial budget on thinking (issue #13 pattern).
  */
 async function generatePrediction(scope, config, route, turns, avoid, signal, windowCache, sessionId) {
 	const llm = scope.llm;
@@ -1444,7 +1624,7 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 	const limits = await resolveTokenCeiling(scope, route, signal, config, windowCache);
 	const ceiling = limits.ceiling;
 	let effort = predictionReasoningEffort(route);
-	let budget = Math.min(config.predictMaxOutputTokens + (effort !== undefined ? 640 : 0), ceiling);
+	let budget = Math.min(config.predictMaxOutputTokens + (effort !== undefined && effort !== 'off' && effort !== 'none' ? 640 : 0), ceiling);
 
 	for (let attempt = 0; attempt < 2; attempt += 1) {
 		let call;
@@ -1460,8 +1640,6 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 			);
 		} catch (error) {
 			if (signal.aborted) throw error;
-			// A model/adapter that rejects our downgraded effort parameter falls back
-			// cleanly to omitting reasoningEffort on the second attempt.
 			if (effort !== undefined && attempt === 0) {
 				effort = undefined;
 				continue;
@@ -1472,6 +1650,7 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 
 		let text = '';
 		let finish;
+		let usage;
 		let reasoningChars = 0;
 		for await (const chunk of call.stream({
 			...call.config,
@@ -1483,12 +1662,14 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 			signal.throwIfAborted();
 			if (chunk.type === 'text-delta') {
 				text += chunk.text;
-				// Suggestions are concise; stop runaway output early.
-				if (text.length > config.predictMaxChars * 4) return { text: null, reason: 'too_long' };
+				if (text.length > config.predictMaxChars * 4) return { text: null, reason: 'too_long', mode: 'standalone', usage };
 			} else if (chunk.type === 'reasoning-delta') {
 				reasoningChars += typeof chunk.text === 'string' ? chunk.text.length : 0;
+			} else if (chunk.type === 'usage') {
+				usage = pickPredictionUsage(chunk.usage) ?? usage;
 			} else if (chunk.type === 'finish') {
 				finish = chunk.reason;
+				usage = pickPredictionUsage(chunk.usage ?? finish?.usage) ?? usage;
 			}
 		}
 		signal.throwIfAborted();
@@ -1509,16 +1690,32 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 		}
 
 		const normalized = normalizePredictionOutput(text, config.predictMaxChars);
-		if (normalized.text !== null) return normalized;
-		if (normalized.reason === 'skipped' || normalized.reason === 'too_long') return normalized;
+		if (normalized.text !== null) return { ...normalized, mode: 'standalone', usage };
+		if (normalized.reason === 'skipped' || normalized.reason === 'too_long' || normalized.reason === 'assistant_voice') {
+			return { ...normalized, mode: 'standalone', usage };
+		}
 		if (attempt === 0 && (reasoningChars > 0 || finish?.kind === 'max-tokens') && budget < ceiling) {
 			budget = Math.min(budget * 2 + 800, ceiling);
 			continue;
 		}
-		return { text: null, reason: 'empty' };
+		return { text: null, reason: 'empty', mode: 'standalone', usage };
 	}
 
-	return { text: null, reason: 'empty' };
+	return { text: null, reason: 'empty', mode: 'standalone' };
+}
+
+/** Run one prediction pass: prefer Codex Fork-Prefix Mode when prefix matches route, else Standalone Mode. */
+async function runPredictionOnce(scope, config, route, header, derived, toolHistory, turns, avoid, signal, windowCache, sessionId) {
+	const headerMatchesRoute = header?.config !== undefined
+		&& header.config.provider === route.provider
+		&& header.config.model === route.model;
+	if (headerMatchesRoute && canForkPrefix(derived)) {
+		const forkOutcome = await generateForkPrediction(
+			scope, config, route, header, derived, toolHistory, avoid, signal, windowCache, sessionId,
+		);
+		if (!forkOutcome.fallbackEligible) return forkOutcome;
+	}
+	return generatePrediction(scope, config, route, turns, avoid, signal, windowCache, sessionId);
 }
 
 /**
@@ -1526,7 +1723,11 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
  *
  * Follows OpenAI Codex Composer Predictions semantics:
  * - strictly turn-bound via `roundKey`;
- * - skips silently on disabled switch, blank session, running turn, or low-value replies;
+ * - skips silently on disabled switch, `referenceContext: false`, blank session,
+ *   running turn, or low-value replies;
+ * - reuses the parent thread's exact `(system, tools, toolHistory, messages)`
+ *   prefix when running on the session's model (Prompt Cache hit), falling back
+ *   to tool-aware Standalone Mode when a different model is pinned or needed;
  * - caches per session + round + route so re-clearing the composer never re-bills;
  * - supports explicit reroll with candidate avoidance and one dedup retry.
  */
@@ -1548,11 +1749,21 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 		return { ok: true, suggestion: null, roundKey: '', reason: 'running' };
 	}
 
-	const route = resolvePredictRoute(scope, sessionId, effective);
+	const header = readRequestHeader(session);
+	const route = resolvePredictRoute(scope, sessionId, effective) ?? (
+		typeof header?.config?.provider === 'string' && typeof header?.config?.model === 'string'
+			? {
+				provider: header.config.provider,
+				model: header.config.model,
+				...(header.config.reasoningEffort === undefined ? {} : { reasoningEffort: header.config.reasoningEffort }),
+			}
+			: undefined
+	);
 	if (route === undefined) return failure('NO_MODEL', '当前会话未选定模型，无法预测提示词。');
 
 	const signal = AbortSignal.any([requestSignal, lifetime, AbortSignal.timeout(effective.predictTimeoutMs)]);
 	const derived = readDerivedMessages(scope, sessionId);
+	const toolHistory = readToolHistory(session);
 	const contextWindow = await resolveContextWindow(scope, route, signal, windowCache);
 	const budget = Math.min(
 		effective.predictHistoryTokenBudget,
@@ -1584,6 +1795,7 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 			suggestion: cached.suggestion,
 			roundKey: cached.roundKey,
 			cached: true,
+			...(cached.mode ? { mode: cached.mode } : {}),
 			...(cached.suggestion === null ? { reason: cached.reason ?? 'skipped' } : {}),
 			model: { provider: route.provider, model: route.model },
 		};
@@ -1598,20 +1810,20 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 	const avoidFingerprints = new Set(avoidList.map(predictionFingerprint).filter((fp) => fp.length > 0));
 
 	try {
-		let outcome = await generatePrediction(
-			scope, effective, route, extracted.turns, avoidList, signal, windowCache, sessionId,
+		let outcome = await runPredictionOnce(
+			scope, effective, route, header, derived, toolHistory, extracted.turns, avoidList, signal, windowCache, sessionId,
 		);
 		let dedupRetry = false;
 		if (reroll && outcome.text !== null && avoidFingerprints.has(predictionFingerprint(outcome.text))) {
 			dedupRetry = true;
 			const expandedAvoid = [...avoidList, outcome.text];
-			const retry = await generatePrediction(
-				scope, effective, route, extracted.turns, expandedAvoid, signal, windowCache, sessionId,
+			const retry = await runPredictionOnce(
+				scope, effective, route, header, derived, toolHistory, extracted.turns, expandedAvoid, signal, windowCache, sessionId,
 			);
 			if (retry.text !== null && !avoidFingerprints.has(predictionFingerprint(retry.text))) {
 				outcome = retry;
 			} else {
-				outcome = { text: null, reason: 'duplicate' };
+				outcome = { text: null, reason: 'duplicate', mode: retry.mode ?? outcome.mode, usage: retry.usage ?? outcome.usage };
 			}
 		}
 
@@ -1621,6 +1833,7 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 				routeKey,
 				suggestion: outcome.text,
 				reason: outcome.reason,
+				mode: outcome.mode,
 			});
 		}
 		return {
@@ -1628,6 +1841,8 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 			suggestion: outcome.text,
 			roundKey: extracted.roundKey,
 			cached: false,
+			mode: outcome.mode,
+			...(outcome.usage === undefined ? {} : { usage: outcome.usage }),
 			...(dedupRetry ? { dedupRetry: true } : {}),
 			...(outcome.text === null ? { reason: outcome.reason ?? 'skipped' } : {}),
 			model: { provider: route.provider, model: route.model },

@@ -2677,6 +2677,128 @@ await test('predict route returns suggestion null on SKIP and retries without re
 	assert.equal(calls[0].reasoningEffort, undefined);
 });
 
+await test('predict route uses Codex Fork-Prefix Mode when session requestHeader matches route and reports cacheReadTokens', async () => {
+	const parentTools = [{ name: 'bash', description: 'Run shell', parameters: { type: 'object' } }];
+	const parentToolHistory = { active: parentTools, additions: [] };
+	const parentMessages = [
+		{ role: 'system', content: [{ type: 'text', text: 'You are DSH coding agent.' }] },
+		textMessage('user', '修一下 auth.ts 超时问题'),
+		{ role: 'assistant', content: [{ type: 'tool-call', id: 'tc1', name: 'edit_file', arguments: { path: 'src/auth.ts' } }] },
+		{ role: 'tool', toolCallId: 'tc1', content: [{ type: 'text', text: 'Edited src/auth.ts' }] },
+		textMessage('assistant', '已修复 src/auth.ts 的超时逻辑，还没跑测试。'),
+	];
+	const streamCalls = [];
+	const forkLlm = {
+		listProviders: () => [{ id: 'p1', name: 'P1' }],
+		resolveModelInfo: async () => ({ context: { contextWindow: 128000 }, limits: { maxOutputTokens: 4096 } }),
+		prepareCall: async (cfg) => ({
+			config: { ...cfg },
+			stream: async function* (opts) {
+				streamCalls.push(opts);
+				yield { type: 'text-delta', text: '跑一下 auth 相关测试' };
+				yield { type: 'usage', usage: { inputTokens: 4200, cacheReadTokens: 3980, outputTokens: 12 } };
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			},
+		}),
+	};
+	const { ctx, routes } = makeCtx({ llm: forkLlm, derived: parentMessages, selection: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } });
+	ctx.sessions = {
+		get: () => ({
+			id: 's1',
+			deriveMessages: () => parentMessages,
+			requestHeader: () => ({ config: { provider: 'p1', model: 'm1', reasoningEffort: 'high' }, tools: parentTools }),
+			toolHistory: () => parentToolHistory,
+		}),
+	};
+	plugin.apply(ctx, { predictEnabled: true });
+
+	const res = await callRoute(predictRoute(routes), { sessionId: 's1' });
+	assert.equal(res.json.ok, true);
+	assert.equal(res.json.mode, 'fork-prefix');
+	assert.equal(res.json.suggestion, '跑一下 auth 相关测试');
+	assert.equal(res.json.usage.cacheReadTokens, 3980);
+	assert.equal(streamCalls.length, 1);
+	assert.equal(streamCalls[0].system, undefined, 'must not override parent system prompt in fork-prefix mode');
+	assert.deepEqual(streamCalls[0].tools, parentTools, 'must preserve parent tools for Prompt Cache hit');
+	assert.equal(streamCalls[0].toolHistory, parentToolHistory);
+	assert.equal(streamCalls[0].messages.length, parentMessages.length + 1);
+	for (let i = 0; i < parentMessages.length; i += 1) {
+		assert.equal(streamCalls[0].messages[i], parentMessages[i]);
+	}
+	assert.match(streamCalls[0].messages.at(-1).content[0].text, /<composer_prediction_mode>/u);
+});
+
+await test('Fork-Prefix Mode intercepts unexpected tool-call and assistant-voice bleed, falling back to Standalone Mode', async () => {
+	const parentMessages = [
+		{ role: 'system', content: [{ type: 'text', text: 'Agent system' }] },
+		textMessage('user', '修一下空指针'),
+		textMessage('assistant', '已修完 parser.ts。'),
+	];
+	let toolCallStep = 0;
+	const toolInterceptLlm = {
+		listProviders: () => [{ id: 'p1', name: 'P1' }],
+		resolveModelInfo: async () => ({}),
+		prepareCall: async (cfg) => ({
+			config: { ...cfg },
+			stream: async function* () {
+				toolCallStep += 1;
+				if (toolCallStep === 1) {
+					yield { type: 'tool-call', id: 'tc9', name: 'bash', arguments: { command: 'npm test' } };
+					return;
+				}
+				yield { type: 'text-delta', text: '跑一下单测确认没回归' };
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			},
+		}),
+	};
+	const { ctx: c1, routes: r1 } = makeCtx({ llm: toolInterceptLlm, derived: parentMessages, selection: { provider: 'p1', model: 'm1' } });
+	c1.sessions = {
+		get: () => ({
+			id: 's1',
+			deriveMessages: () => parentMessages,
+			requestHeader: () => ({ config: { provider: 'p1', model: 'm1' }, tools: [{ name: 'bash', description: 'sh', parameters: {} }] }),
+		}),
+	};
+	plugin.apply(c1, { predictEnabled: true });
+	const res1 = await callRoute(predictRoute(r1), { sessionId: 's1' });
+	assert.equal(res1.json.ok, true);
+	assert.equal(res1.json.mode, 'standalone');
+	assert.equal(res1.json.suggestion, '跑一下单测确认没回归');
+	assert.equal(toolCallStep, 2);
+
+	let voiceStep = 0;
+	const voiceLlm = {
+		listProviders: () => [{ id: 'p1', name: 'P1' }],
+		resolveModelInfo: async () => ({}),
+		prepareCall: async (cfg) => ({
+			config: { ...cfg },
+			stream: async function* () {
+				voiceStep += 1;
+				if (voiceStep === 1) {
+					yield { type: 'text-delta', text: '好的，我来帮你跑一下测试。' };
+				} else {
+					yield { type: 'text-delta', text: '顺便看下 git diff' };
+				}
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			},
+		}),
+	};
+	const { ctx: c2, routes: r2 } = makeCtx({ llm: voiceLlm, derived: parentMessages, selection: { provider: 'p1', model: 'm1' } });
+	c2.sessions = {
+		get: () => ({
+			id: 's1',
+			deriveMessages: () => parentMessages,
+			requestHeader: () => ({ config: { provider: 'p1', model: 'm1' } }),
+		}),
+	};
+	plugin.apply(c2, { predictEnabled: true });
+	const res2 = await callRoute(predictRoute(r2), { sessionId: 's1' });
+	assert.equal(res2.json.ok, true);
+	assert.equal(res2.json.mode, 'standalone');
+	assert.equal(res2.json.suggestion, '顺便看下 git diff');
+	assert.equal(voiceStep, 2);
+});
+
 await test('settings POST persists and validates prediction preferences', async () => {
 	const live = {};
 	const { ctx, routes } = makeCtx({ llm: fakeLlm({ textParts: ['x'] }) });

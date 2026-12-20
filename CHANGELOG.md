@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
+## [Unreleased]
+
+**中文**
+
+### 变更
+
+- 提示词预测升级为 Codex 同款上下文前缀复用采样：跟随当前会话模型时直接复用父会话本回合的完整上下文前缀与工具记录（命中 Prompt Cache 并实时拦截工具调用与助手口吻泄漏），大幅提升多轮代码与工具场景下的预测准确度；单独指定独立模型或前缀不可复用时自动回退为带工具目标与报错摘要的独立模式；默认关闭与关闭「参考之前的对话」时不读历史、不调模型的隐私边界保持不变。
+
+**English**
+
+### Changed
+
+- Upgraded composer prompt predictions to Codex-style fork-prefix sampling: when following the session model, reuses the parent turn's full conversation prefix, tool declarations, and tool history (hitting provider Prompt Cache while intercepting accidental tool calls or assistant-voice bleed) for higher accuracy on multi-turn coding and tool workflows; pinning a separate model or hitting a non-forkable boundary falls back automatically to a tool-aware standalone mode. Default-off and referenceContext privacy boundaries remain unchanged.
+
 ## [1.13.0] - 2026-12-17
 
 **中文**
