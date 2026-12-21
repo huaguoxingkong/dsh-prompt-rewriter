@@ -1,6 +1,7 @@
 /**
  * Codex-style next-prompt prediction rules, fork-prefix boundary checks,
- * tool-aware context extraction, and output normalization for dsh-prompt-rewriter.
+ * privacy-preserving context extraction, and output normalization for
+ * dsh-prompt-rewriter.
  *
  * Kept in its own zero-dependency module (mirroring legacy-rules.mjs /
  * intent-first-rules.mjs / workbuddy-rules.mjs) so the Host route and unit
@@ -52,67 +53,35 @@ const LABEL_PREFIX_RE = /^(?:next(?:\s+user)?\s+(?:prompt|message)|suggested(?:\
  * Unmistakable assistant-persona self-references that must never be shown as a
  * predicted user prompt (guards against role bleed in Fork-Prefix Mode).
  */
-const ASSISTANT_VOICE_RE = /^(?:(?:好的|没问题|明白了|收到)[，,。！!\s]*)?(?:我(?:现在|这就|马上|立刻|来|先|已经|已为你|可以)(?:来)?(?:帮你|为你|去|开始|执行|修改|运行|查看|检查)|下面我(?:来|将|为你))|^(?:(?:sure|certainly|of course|got it|happy to)[,!.\s]+)?(?:i(?:'ll| will| can| have|'ve| am going to)\s+(?:help|check|run|update|fix|create|implement|look|start|proceed|inspect|edit|modify|apply|do that)|let me\s+(?:check|run|look|fix|update|help|inspect|verify))/iu;
+const ASSISTANT_VOICE_RE = /^(?:(?:好的|没问题|明白了|收到)[，,。！!\s]*)?(?:我(?:现在|这就|马上|立刻|来|先|已经|已|可以)?(?:来)?(?:帮你|为您|为你|替你|帮您)|(?:已|已经)(?:为你|帮你|为您|替您)|下面我(?:来|将|为你|帮你)|接下来我(?:来|将|为你|帮你))|^(?:(?:sure|certainly|of course|got it|happy to)[,!.\s]+)?(?:i(?:['’]ll| will| can|['’]m going to| am going to)\s+(?:help|assist)\s+(?:you|with)\b|let me\s+(?:help|assist|take care of|handle)\s+(?:you|that|this|it|with)\b|i(?:['’]ve| have)\s+(?:updated|fixed|created|implemented|modified|edited)\s+(?:the|your)\b)/iu;
 
 /** Escape closing XML-like wrapper tags inside untrusted history/candidate text. */
 function neutralizeTag(text, tag) {
 	return text.replace(new RegExp(`</?${tag}>`, 'giu'), (match) => `[${match.slice(1, -1)}]`);
 }
 
-/** Extract a brief, non-sensitive target hint from one tool-call block. */
-function summarizeToolCall(block) {
-	const name = typeof block?.name === 'string' && block.name.trim().length > 0
-		? block.name.trim()
-		: (typeof block?.toolName === 'string' && block.toolName.trim().length > 0 ? block.toolName.trim() : '');
-	if (name.length === 0) return '';
-	const rawArgs = block?.arguments ?? block?.input;
-	let args = rawArgs;
-	if (typeof rawArgs === 'string') {
-		try { args = JSON.parse(rawArgs); } catch { args = null; }
-	}
-	if (args !== null && typeof args === 'object' && !Array.isArray(args)) {
-		for (const key of ['path', 'file_path', 'filePath', 'Path', 'command', 'CommandLine', 'cmd', 'query', 'pattern', 'url']) {
-			const val = args[key];
-			if (typeof val === 'string' && val.trim().length > 0) {
-				const compact = val.replace(/\s+/gu, ' ').trim();
-				const clipped = compact.length > 90 ? `${compact.slice(0, 90)}…` : compact;
-				return `${name}(${clipped})`;
-			}
-		}
-	}
-	return name;
+/** Escape every wrapper tag that could break out of a fenced data block. */
+function neutralizeTags(text, tags) {
+	let out = text;
+	for (const tag of tags) out = neutralizeTag(out, tag);
+	return out;
 }
 
 /**
- * Extract readable text plus concise tool-action cues from one derived message.
+ * Extract readable text plus concise tool names from one derived message.
  *
- * Used by Standalone Mode and round-key fingerprinting. Retains tool call names
- * and concise targets plus short tool-result error/output cues so a separate
- * pinned model still sees what happened in the session.
+ * Used by Standalone Mode and round-key fingerprinting. Raw tool arguments and
+ * tool results are deliberately excluded so sensitive command output, paths,
+ * URLs, query strings and huge logs never leave the machine for a lightweight
+ * prediction call, while tool names still tell the predictor what the
+ * assistant just did (e.g., edited a file or ran tests).
  *
  * @param message - one derived Session message.
  * @returns normalized text, or empty string when nothing useful exists.
  */
 export function extractPredictMessageText(message) {
+	if (message?.role === 'tool') return '';
 	const content = message?.content;
-	if (message?.role === 'tool') {
-		let raw = '';
-		if (typeof content === 'string') raw = content.trim();
-		else if (Array.isArray(content)) {
-			const parts = [];
-			for (const block of content) {
-				if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0) {
-					parts.push(block.text.trim());
-				}
-			}
-			raw = parts.join('\n').trim();
-		}
-		if (raw.length === 0) return '';
-		const isErr = message.isError === true || /\b(?:FAIL|ERROR|Exception|TypeError|SyntaxError|exit(?:ed)? with code [1-9])\b/u.test(raw);
-		const clipped = raw.length > 260 ? `…${raw.slice(-260)}` : raw;
-		return isErr ? `[Tool error: ${clipped}]` : `[Tool output: ${clipped}]`;
-	}
-
 	if (typeof content === 'string') return content.trim();
 	if (!Array.isArray(content)) return '';
 	const texts = [];
@@ -122,18 +91,17 @@ export function extractPredictMessageText(message) {
 			const trimmed = block.text.trim();
 			if (trimmed.length > 0) texts.push(trimmed);
 		} else if (message?.role === 'assistant' && (block?.type === 'tool-call' || block?.type === 'tool_use')) {
-			const summary = summarizeToolCall(block);
-			if (summary.length > 0 && tools.length < 4 && !tools.includes(summary)) {
-				tools.push(summary);
+			const toolName = typeof block.name === 'string' && block.name.trim().length > 0
+				? block.name.trim()
+				: (typeof block.toolName === 'string' && block.toolName.trim().length > 0 ? block.toolName.trim() : '');
+			if (toolName.length > 0 && tools.length < 4 && !tools.includes(toolName)) {
+				tools.push(toolName);
 			}
 		}
 	}
 	const body = texts.join('\n').trim();
-	if (body.length > 0 && tools.length > 0) {
-		return `${body}\n[Tools: ${tools.join('; ')}]`;
-	}
 	if (body.length > 0) return body;
-	if (tools.length > 0) return `[Executed tools: ${tools.join('; ')}]`;
+	if (tools.length > 0) return `[Executed tools: ${tools.join(', ')}]`;
 	return '';
 }
 
@@ -227,7 +195,7 @@ export function buildForkPredictionPrompt(avoid = [], styleCue = '') {
 	const cleanedAvoid = Array.isArray(avoid)
 		? avoid
 			.filter((item) => typeof item === 'string' && item.trim().length > 0)
-			.map((item) => neutralizeTag(item.trim(), 'avoid_candidates'))
+			.map((item) => neutralizeTags(item.trim(), ['avoid_candidates', 'composer_prediction_mode']))
 			.slice(-5)
 		: [];
 
@@ -241,7 +209,7 @@ export function buildForkPredictionPrompt(avoid = [], styleCue = '') {
 		...PREDICTION_CORE_RULES,
 	];
 	if (styleCue.length > 0) {
-		parts.push(`- Style anchor: ${styleCue}`);
+		parts.push(`- Style anchor: ${neutralizeTag(styleCue, 'composer_prediction_mode')}`);
 	}
 	if (cleanedAvoid.length > 0) {
 		parts.push(
@@ -278,30 +246,15 @@ export function extractPredictionTurns(derived, options) {
 		: (text) => Math.ceil(text.length / 3);
 
 	const meaningful = [];
-	const toolTailByIndex = new Map();
-	let pendingToolNotes = [];
-
 	for (const message of derived) {
-		if (message?.role === 'tool') {
-			const note = extractPredictMessageText(message);
-			if (note.length > 0 && pendingToolNotes.length < 3) pendingToolNotes.push(note);
-			continue;
-		}
 		if (message?.role !== 'user' && message?.role !== 'assistant') continue;
 		const text = extractPredictMessageText(message);
 		if (text.length === 0) continue;
-		const entry = {
+		meaningful.push({
 			role: message.role,
 			id: typeof message.id === 'string' ? message.id : (typeof message.turnId === 'string' ? message.turnId : ''),
 			text,
-		};
-		if (message.role === 'assistant' && pendingToolNotes.length > 0) {
-			toolTailByIndex.set(meaningful.length, pendingToolNotes.join('\n'));
-			pendingToolNotes = [];
-		} else if (message.role === 'user') {
-			pendingToolNotes = [];
-		}
-		meaningful.push(entry);
+		});
 	}
 
 	if (meaningful.length === 0) {
@@ -318,8 +271,7 @@ export function extractPredictionTurns(derived, options) {
 	for (let index = meaningful.length - 1; index >= 0; index -= 1) {
 		if (picked.length >= maxMessages) break;
 		const entry = meaningful[index];
-		const toolNote = toolTailByIndex.get(index);
-		let text = toolNote ? `${toolNote}\n${entry.text}` : entry.text;
+		let text = entry.text;
 		if (text.length > maxMessageChars) {
 			text = index === meaningful.length - 1
 				? `…[truncated]\n${text.slice(-maxMessageChars)}`
@@ -366,7 +318,7 @@ export function computeRoundKey(meaningful) {
 
 /** Build the single user message sent to the prediction model in Standalone Mode. */
 export function buildPredictionUserContent(turns, avoid = []) {
-	const lines = turns.map((turn) => `[${turn.role === 'user' ? 'User' : 'Assistant'}]\n${neutralizeTag(turn.text, 'conversation_history')}`);
+	const lines = turns.map((turn) => `[${turn.role === 'user' ? 'User' : 'Assistant'}]\n${neutralizeTags(turn.text, ['conversation_history', 'avoid_candidates'])}`);
 	const parts = [
 		'<conversation_history>',
 		lines.join('\n\n'),
@@ -375,7 +327,7 @@ export function buildPredictionUserContent(turns, avoid = []) {
 	const cleanedAvoid = Array.isArray(avoid)
 		? avoid
 			.filter((item) => typeof item === 'string' && item.trim().length > 0)
-			.map((item) => neutralizeTag(item.trim(), 'avoid_candidates'))
+			.map((item) => neutralizeTags(item.trim(), ['avoid_candidates', 'conversation_history']))
 			.slice(-5)
 		: [];
 	if (cleanedAvoid.length > 0) {

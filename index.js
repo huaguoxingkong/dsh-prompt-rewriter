@@ -1449,21 +1449,32 @@ function pickPredictionUsage(raw) {
 /** True when a stream chunk indicates the model attempted to invoke a tool. */
 function isToolCallChunk(chunk) {
 	if (!chunk || typeof chunk !== 'object') return false;
-	if (chunk.type === 'tool-call' || chunk.type === 'tool-call-delta') return true;
-	if (chunk.type === 'block-start' && (chunk.block?.type === 'tool-call' || chunk.block?.type === 'tool_use')) return true;
+	if (chunk.type === 'tool-call-delta') return true;
+	if (chunk.type === 'block-start' && (chunk.blockType === 'tool-call' || chunk.blockType === 'tool_use')) return true;
+	if (chunk.type === 'block-end' && (chunk.block?.type === 'tool-call' || chunk.block?.type === 'tool_use')) return true;
 	return false;
 }
 
 /**
- * Pick a cache-preserving low reasoning effort when the parent route uses heavy
- * reasoning (`high`/`max`), leaving `off`/`none`/`minimal`/`low`/unset verbatim
- * so `thinking` mode never flips between enabled and disabled.
+ * Pick a fast low reasoning effort when the parent route uses heavy reasoning
+ * (`high`/`max`), leaving `off`/`none`/`minimal`/`low`/unset verbatim so
+ * `thinking` mode never flips between enabled and disabled. This changes the
+ * request parameters, so Prompt Cache hits remain best-effort.
  */
 function predictionReasoningEffort(route) {
 	if (typeof route?.reasoningEffort !== 'string' || route.reasoningEffort.length === 0) return undefined;
 	const lower = route.reasoningEffort.toLowerCase();
 	if (lower === 'off' || lower === 'none' || lower === 'minimal' || lower === 'low') return route.reasoningEffort;
 	return 'low';
+}
+
+/**
+ * DeepSeek adapters map `sessionId` to the `x-deepseek-harness-session-id`
+ * request header. Prediction calls are separate fork requests, so we follow
+ * the existing enhance path and omit it for DeepSeek; other adapters receive it.
+ */
+function predictionSessionOption(route, sessionId) {
+	return sessionId === undefined || route.provider.toLowerCase().includes('deepseek') ? {} : { sessionId };
 }
 
 /**
@@ -1532,7 +1543,7 @@ async function generateForkPrediction(scope, config, route, header, derived, too
 				...(toolHistory === undefined ? {} : { toolHistory }),
 				...(header.tools === undefined ? {} : { tools: header.tools }),
 				signal: callSignal,
-				...(sessionId === undefined || route.provider.toLowerCase().includes('deepseek') ? {} : { sessionId }),
+				...predictionSessionOption(route, sessionId),
 			})) {
 				signal.throwIfAborted();
 				if (isToolCallChunk(chunk)) {
@@ -1552,7 +1563,6 @@ async function generateForkPrediction(scope, config, route, header, derived, too
 					usage = pickPredictionUsage(chunk.usage) ?? usage;
 				} else if (chunk.type === 'finish') {
 					finish = chunk.reason;
-					usage = pickPredictionUsage(chunk.usage ?? finish?.usage) ?? usage;
 				}
 			}
 		} catch (error) {
@@ -1657,7 +1667,7 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 			system: PREDICT_SYSTEM_PROMPT,
 			messages,
 			signal,
-			...(sessionId === undefined || route.provider.toLowerCase().includes('deepseek') ? {} : { sessionId }),
+			...predictionSessionOption(route, sessionId),
 		})) {
 			signal.throwIfAborted();
 			if (chunk.type === 'text-delta') {
@@ -1669,7 +1679,6 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 				usage = pickPredictionUsage(chunk.usage) ?? usage;
 			} else if (chunk.type === 'finish') {
 				finish = chunk.reason;
-				usage = pickPredictionUsage(chunk.usage ?? finish?.usage) ?? usage;
 			}
 		}
 		signal.throwIfAborted();
@@ -1709,7 +1718,7 @@ async function runPredictionOnce(scope, config, route, header, derived, toolHist
 	const headerMatchesRoute = header?.config !== undefined
 		&& header.config.provider === route.provider
 		&& header.config.model === route.model;
-	if (headerMatchesRoute && canForkPrefix(derived)) {
+	if (config?.predictUseCustomModel !== true && headerMatchesRoute && canForkPrefix(derived)) {
 		const forkOutcome = await generateForkPrediction(
 			scope, config, route, header, derived, toolHistory, avoid, signal, windowCache, sessionId,
 		);
@@ -1726,8 +1735,9 @@ async function runPredictionOnce(scope, config, route, header, derived, toolHist
  * - skips silently on disabled switch, `referenceContext: false`, blank session,
  *   running turn, or low-value replies;
  * - reuses the parent thread's exact `(system, tools, toolHistory, messages)`
- *   prefix when running on the session's model (Prompt Cache hit), falling back
- *   to tool-aware Standalone Mode when a different model is pinned or needed;
+ *   prefix when running on the session's model (best-effort Prompt Cache),
+ *   falling back to Standalone Mode with trimmed text and tool names when a
+ *   separate model is pinned or needed;
  * - caches per session + round + route so re-clearing the composer never re-bills;
  * - supports explicit reroll with candidate avoidance and one dedup retry.
  */
@@ -1782,7 +1792,7 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 	}
 
 	const reroll = payload?.reroll === true;
-	const routeKey = `${route.provider}\u0000${route.model}`;
+	const routeKey = `${route.provider}\u0000${route.model}\u0000${effective.predictUseCustomModel === true ? 'pin' : 'follow'}`;
 	const cached = predictCache.get(sessionId);
 	const rawAvoid = Array.isArray(payload?.avoid)
 		? payload.avoid.filter((item) => typeof item === 'string' && item.trim().length > 0).map((item) => item.trim())
@@ -1827,6 +1837,7 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 			}
 		}
 
+		signal.throwIfAborted();
 		if (outcome.text !== null || !reroll) {
 			rememberPrediction(predictCache, sessionId, {
 				roundKey: extracted.roundKey,
