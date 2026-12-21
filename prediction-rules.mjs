@@ -279,10 +279,21 @@ export function extractPredictionTurns(derived, options) {
 		}
 		const cost = estimate(text);
 		if (picked.length === 0 && cost > maxTokens) {
-			const keepChars = Math.max(80, Math.floor((text.length * maxTokens) / Math.max(1, cost)));
-			text = `…[truncated]\n${text.slice(-keepChars)}`;
-			picked.push({ role: entry.role, text });
-			used = estimate(text);
+			// Keep the tail of the newest message, shrinking until the estimate
+			// itself fits the hard token budget.
+			let keepChars = Math.floor((text.length * maxTokens) / Math.max(1, cost));
+			let candidate = keepChars > 0 ? `…[truncated]\n${text.slice(-keepChars)}` : '';
+			while (candidate.length > 0) {
+				const candidateCost = estimate(candidate);
+				if (candidateCost <= maxTokens) break;
+				const next = Math.floor((keepChars * maxTokens) / Math.max(1, candidateCost));
+				keepChars = Math.min(keepChars - 1, next);
+				candidate = keepChars > 0 ? `…[truncated]\n${text.slice(-keepChars)}` : '';
+			}
+			if (candidate.length > 0) {
+				picked.push({ role: entry.role, text: candidate });
+				used = estimate(candidate);
+			}
 			break;
 		}
 		if (used + cost > maxTokens) break;
@@ -291,12 +302,43 @@ export function extractPredictionTurns(derived, options) {
 	}
 	picked.reverse();
 
-	if (!picked.some((entry) => entry.role === 'user')) {
+	if (picked.length > 0 && !picked.some((entry) => entry.role === 'user')) {
+		let snippet = '';
 		for (let index = meaningful.length - 2; index >= 0; index -= 1) {
 			if (meaningful[index].role === 'user') {
-				const snippet = meaningful[index].text.slice(0, Math.min(400, maxMessageChars));
-				picked.unshift({ role: 'user', text: snippet });
+				snippet = meaningful[index].text.slice(0, Math.min(400, maxMessageChars));
 				break;
+			}
+		}
+		if (snippet.length > 0) {
+			const snippetCost = estimate(snippet);
+			// The summary is a real message: count it against both hard caps by
+			// evicting the oldest picked turns (never the newest assistant turn)
+			// and, if still needed, truncating the summary to the remaining budget.
+			while (picked.length > 1 && (picked.length >= maxMessages || used + snippetCost > maxTokens)) {
+				const removed = picked.shift();
+				used -= estimate(removed.text);
+			}
+			if (picked.length < maxMessages) {
+				const remaining = maxTokens - used;
+				let fitted = '';
+				if (remaining > 0) {
+					let keepChars = snippet.length;
+					if (snippetCost > remaining) {
+						keepChars = Math.floor((snippet.length * remaining) / Math.max(1, snippetCost));
+						while (keepChars > 0) {
+							const candidate = snippet.slice(0, keepChars);
+							const candidateCost = estimate(candidate);
+							if (candidateCost <= remaining) break;
+							keepChars = Math.min(keepChars - 1, Math.floor((keepChars * remaining) / Math.max(1, candidateCost)));
+						}
+					}
+					if (keepChars > 0) fitted = snippet.slice(0, keepChars);
+				}
+				if (fitted.length > 0) {
+					picked.unshift({ role: 'user', text: fitted });
+					used += estimate(fitted);
+				}
 			}
 		}
 	}

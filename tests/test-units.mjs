@@ -599,6 +599,59 @@ await test('standalone extraction excludes raw tool outputs and arguments while 
   assert.ok(!content.includes('.env'));
 });
 
+await test('standalone extraction keeps the user summary inside hard message and token limits when the budget is full', async () => {
+  const messages = [textMessage('user', '请帮我检查这个模块'.repeat(80))];
+  for (let i = 0; i < 12; i += 1) messages.push(textMessage('assistant', `${i}:`.padEnd(990, 'a')));
+  const result = extractPredictionTurns(messages);
+  assert.equal(result.eligible, true);
+  const tokens = result.turns.reduce((sum, turn) => sum + Math.ceil(turn.text.length / 3), 0);
+  assert.ok(result.turns.length <= 12, `expected <= 12 messages, got ${result.turns.length}`);
+  assert.ok(tokens <= 4000, `expected <= 4000 tokens, got ${tokens}`);
+  assert.equal(result.turns[0].role, 'user', 'the summary is prepended as the oldest turn');
+  assert.ok(result.turns.some((turn) => turn.role === 'assistant'), 'the newest assistant turn is kept');
+});
+
+await test('standalone extraction truncates the user summary to fit the remaining token budget', async () => {
+  const result = extractPredictionTurns([
+    textMessage('user', 'u'.repeat(1000)),
+    textMessage('assistant', 'a'.repeat(290)),
+  ], { maxTokens: 100, maxMessages: 12, maxMessageChars: 2400 });
+  assert.equal(result.eligible, true);
+  assert.equal(result.turns.length, 2);
+  assert.equal(result.turns[0].role, 'user');
+  assert.ok(result.turns[0].text.length > 0 && result.turns[0].text.length < 400);
+  const tokens = result.turns.reduce((sum, turn) => sum + Math.ceil(turn.text.length / 3), 0);
+  assert.ok(tokens <= 100, `expected <= 100 tokens, got ${tokens}`);
+});
+
+await test('standalone extraction evicts the oldest picked turn to make room for the user summary', async () => {
+  const result = extractPredictionTurns([
+    textMessage('user', '最初的问题'),
+    textMessage('assistant', '旧的回答'),
+    textMessage('assistant', '最新的回答'),
+  ], { maxMessages: 2, maxTokens: 4000, maxMessageChars: 2400 });
+  assert.equal(result.turns.length, 2);
+  assert.deepEqual(result.turns.map((turn) => turn.role), ['user', 'assistant']);
+  assert.equal(result.turns[0].text, '最初的问题');
+  assert.equal(result.turns[1].text, '最新的回答');
+});
+
+await test('standalone extraction never exceeds a budget even when no user turn fits', async () => {
+  const tight = extractPredictionTurns([
+    textMessage('user', 'u'.repeat(500)),
+    textMessage('assistant', 'a'.repeat(30)),
+  ], { maxTokens: 10, maxMessages: 12, maxMessageChars: 2400 });
+  const tightTokens = tight.turns.reduce((sum, turn) => sum + Math.ceil(turn.text.length / 3), 0);
+  assert.ok(tightTokens <= 10, `expected <= 10 tokens, got ${tightTokens}`);
+  const oversized = extractPredictionTurns([
+    textMessage('user', 'u'.repeat(100)),
+    textMessage('assistant', 'a'.repeat(1000)),
+  ], { maxTokens: 50, maxMessages: 12, maxMessageChars: 2400 });
+  const oversizedTokens = oversized.turns.reduce((sum, turn) => sum + Math.ceil(turn.text.length / 3), 0);
+  assert.ok(oversizedTokens <= 50, `expected <= 50 tokens, got ${oversizedTokens}`);
+  assert.ok(oversized.turns.length >= 1);
+});
+
 await test('canForkPrefix accepts completed tool-matched threads and rejects dangling tool calls', async () => {
   assert.equal(canForkPrefix([]), false);
   assert.equal(canForkPrefix([textMessage('user', '跑测试')]), false);
