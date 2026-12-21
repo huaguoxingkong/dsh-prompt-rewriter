@@ -387,6 +387,108 @@ await test('DSH Go tells the user why the rewrite failed instead of only that it
 	assert.ok(en.toast.length > 'Rewrite failed; draft kept: '.length, 'the cause must survive into the toast');
 });
 
+const predictHistory = [
+	textMessage('user', '把测试补齐'),
+	textMessage('assistant', '已经补了三组回归测试。'),
+];
+
+await test('DSH Go prediction capsule stays silent without opt-in, context, empty draft or a finished session', async () => {
+	const llm = fakeLlm({ textParts: ['把改动提交并推送'] });
+	const { ctx, handlers } = makeNativeCtx({ llm, derived: predictHistory });
+	const tap = () => handlers.get('predict-draft');
+	plugin.apply(ctx, {});
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'zh-CN' }), { toast: '请先在设置中开启输入预测' });
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'en-US' }), { toast: 'Turn on predictions in Settings first' });
+	plugin.apply(ctx, { predictEnabled: true, referenceContext: false });
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'zh' }), { toast: '请先开启参考之前的对话' });
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'en' }), { toast: 'Enable earlier messages to predict' });
+	plugin.apply(ctx, { predictEnabled: true });
+	assert.deepEqual(tap()({ draft: '写个脚本', sessionId: 's1' }, { locale: 'zh' }), { toast: '先清空输入框再预测' });
+	assert.deepEqual(tap()({ draft: 'write a script', sessionId: 's1' }, { locale: 'en' }), { toast: 'Clear the draft to predict' });
+	assert.deepEqual(tap()({ draft: '', sessionId: null }, { locale: 'zh' }), { toast: '先打开一个已回复的对话' });
+	assert.deepEqual(tap()({ draft: '', sessionId: null }, { locale: 'en' }), { toast: 'Open a chat with a reply first' });
+	ctx.sessions = { get: () => ({ id: 's1', running: true, deriveMessages: () => predictHistory }) };
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'zh' }), { toast: '回复生成中，稍后再试' });
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'en' }), { toast: 'Reply in progress; try again' });
+	assert.equal(llm.calls.length, 0, 'preconditions must not call the prediction model');
+});
+
+await test('DSH Go prediction capsule inserts the shared prediction into an empty draft and caches the turn', async () => {
+	const llm = fakeLlm({ textParts: ['把改动提交并推送'] });
+	const { ctx, handlers } = makeNativeCtx({
+		llm,
+		derived: predictHistory,
+		selection: { provider: 'p1', model: 'session-model' },
+	});
+	plugin.apply(ctx, { predictEnabled: true });
+	const tap = handlers.get('predict-draft');
+	const pending = tap({ draft: '', sessionId: 's1' }, { locale: 'zh-CN' });
+	assert.equal(pending.pending.label, '正在预测…');
+	assert.ok(pending.pending.timeoutMs <= 60_000);
+	assert.equal(llm.calls.length, 0, 'model waits for bridge acceptance');
+	const effects = await pending.result(new AbortController().signal);
+	assert.deepEqual(effects, { insert: '把改动提交并推送', toast: '已填入预测，可继续修改' });
+	assert.equal(onlyCall(llm).model, 'session-model');
+	assert.equal(onlyCall(llm).sessionId, 's1');
+	const second = await tap({ draft: '', sessionId: 's1' }, { locale: 'en-US' });
+	assert.equal(second.pending.label, 'Predicting…');
+	assert.deepEqual(await second.result(new AbortController().signal), {
+		insert: '把改动提交并推送',
+		toast: 'Prediction inserted; edit or send',
+	});
+	assert.equal(llm.calls.length, 1, 'same completed turn reuses the cached prediction');
+});
+
+await test('DSH Go prediction falls back to copy above the 2000-code-point insert cap', async () => {
+	const long = '测'.repeat(2001);
+	const { ctx, handlers } = makeNativeCtx({
+		llm: fakeLlm({ textParts: [long] }),
+		derived: predictHistory,
+	});
+	plugin.apply(ctx, { predictEnabled: true, predictMaxChars: 4000 });
+	const effects = await handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' })
+		.result(new AbortController().signal);
+	assert.equal(effects.insert, undefined);
+	assert.equal(effects.copy, long);
+	assert.equal(effects.toast, '预测较长，已复制，请粘贴');
+
+	const exact = '测'.repeat(2000);
+	const secondRun = makeNativeCtx({
+		llm: fakeLlm({ textParts: [exact] }),
+		derived: predictHistory,
+	});
+	plugin.apply(secondRun.ctx, { predictEnabled: true, predictMaxChars: 4000 });
+	const inserted = await secondRun.handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'en' })
+		.result(new AbortController().signal);
+	assert.equal(inserted.insert, exact);
+	assert.equal(inserted.copy, undefined);
+});
+
+await test('DSH Go prediction maps missing model and assistant-voice stream guards to a toast', async () => {
+	const noModel = makeNativeCtx({
+		llm: fakeLlm({ textParts: ['把改动提交并推送'] }),
+		derived: predictHistory,
+		selection: null,
+		defaultSelection: null,
+	});
+	plugin.apply(noModel.ctx, { predictEnabled: true });
+	assert.deepEqual(
+		await noModel.handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' })
+			.result(new AbortController().signal),
+		{ toast: '当前会话未选定模型，无法预测' },
+	);
+	const voice = makeNativeCtx({
+		llm: fakeLlm({ textParts: ['好的，我来帮你处理。'] }),
+		derived: predictHistory,
+	});
+	plugin.apply(voice.ctx, { predictEnabled: true });
+	assert.deepEqual(
+		await voice.handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' })
+			.result(new AbortController().signal),
+		{ toast: '暂时没有可用的预测' },
+	);
+});
+
 await test('DSH Go bounds the WHOLE toast to 40 characters, in both locales', async () => {
 	// The bridge caps the whole toast at 40 code points, prefix included, so a
 	// "reason may be 40" budget produced 52 (zh) and 68 (en) and the tail was cut
@@ -3110,14 +3212,19 @@ function panelFormFromData(data) {
 	return values;
 }
 
-await test('DSH Go manifest exposes the plugin-details settings panel without a second composer action', async () => {
+await test('DSH Go manifest exposes the settings panel and two composer actions, with no composer strip', async () => {
 	const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
 	const { dshGo } = manifest;
 	assert.equal(dshGo.v, 1);
 	assert.deepEqual(dshGo.wants, ['draft']);
 	const actions = dshGo.contributes['composer.actions'];
-	assert.equal(actions.length, 1, 'only the existing rewrite capsule');
+	assert.equal(actions.length, 2, 'rewrite + native prediction capsules');
 	assert.equal(actions[0].id, 'rewrite-draft');
+	assert.equal(actions[1].id, 'predict-draft');
+	assert.equal(actions[1].effect, undefined, 'the prediction capsule invokes the host handler');
+	assert.deepEqual(actions[1].label, { zh: '预测', en: 'Predict' });
+	assert.ok([...actions[1].label.zh].length <= 10 && [...actions[1].label.en].length <= 10, 'capsule label <= 10 runes');
+	assert.equal(actions[1].icon, 'lightbulb');
 	assert.equal(dshGo.contributes['composer.strip'], undefined, 'no composer strip');
 	const panels = dshGo.contributes.panels;
 	assert.ok(Array.isArray(panels) && panels.length === 1, 'exactly one settings panel');

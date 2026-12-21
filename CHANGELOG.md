@@ -9,12 +9,20 @@
 
 **中文**
 
+### 新增
+
+- DSH Go 手机端新增原生「预测」胶囊入口：清空输入框后点按，走与桌面/Web 相同的预测管线（默认关闭、关闭「参考之前的对话」时拦截、预算与流式拦截不变）生成下一条提示词，并以插入效果填入草稿（不自动发送，不依赖 Tab）。受 DSH Go 仅支持插入、没有灰字预览或替换草稿的限制，空草稿时会带一个尾随空格，同一回合重复点按命中缓存不重复计费，超过 2000 字的预测改为复制并提示。
+
 ### 变更
 
 - 提示词预测升级为 Codex 风格的前缀复用采样：跟随当前会话模型时复用当前会话完整投影前缀（含 system、历史轮次、工具声明、完整工具输出与历史中已有的图片/文件块），实时拦截工具调用与助手口吻泄漏，争取 Prompt Cache 命中（是否命中取决于服务商）；固定单独模型或前缀不可复用时回退独立模式：只发送裁剪后的最近文字与工具名称（最多 12 条 / 4000 token，不读图片与附件，不含工具参数与工具输出正文）。
 - 预测预算与计费口径说明：`predictHistoryTokenBudget` / `predictHistoryMaxMessages` / `predictHistoryMessageChars` 仅对独立模式生效，前缀复用模式成本随会话长度增长；每次回复通常多一次预测调用，回退、重试或换一条时可能多次。默认关闭与关闭「参考之前的对话」时不读历史、不调模型的隐私边界保持不变。
 
 **English**
+
+### Added
+
+- Added a native Predict capsule on DSH Go mobile: after clearing the composer, tap it to run the same prediction pipeline as Desktop/Web (still off by default, blocked when earlier messages are off, with the same budgets and stream guards) and insert the predicted next prompt into the draft without sending or needing Tab. Because DSH Go only supports insertion, there is no inline ghost preview, draft replacement or reroll shortcut; an empty draft receives one trailing space, repeated taps in the same turn hit the cache without extra billing, and predictions over 2,000 characters are copied with a hint.
 
 ### Changed
 

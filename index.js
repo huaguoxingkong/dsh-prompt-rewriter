@@ -92,7 +92,7 @@ export const Config = z.object({
 	/** User-supplied rule sets, stored as a JSON array string; `[]` when none exist. */
 	customRules: z.string().volatile().description({ zh: '自定义规则', en: 'Custom rules' }),
 	/** Codex-style composer predictions after an assistant reply. */
-	predictEnabled: z.boolean().volatile().description({ zh: '显示输入预测', en: 'Show prompt predictions' }),
+	predictEnabled: z.boolean().volatile().description({ zh: '启用输入预测', en: 'Enable prompt predictions' }),
 	/** Off means "follow the session's model" for predictions too. */
 	predictUseCustomModel: z.boolean().volatile().description({ zh: '用哪个模型预测', en: 'Which model predicts' }),
 	predictProvider: z.string().volatile().description({ zh: '预测服务商', en: 'Prediction provider' }),
@@ -2104,6 +2104,9 @@ async function enhance(scope, config, payload, requestSignal, lifetime, windowCa
 // The native bridge has no replace-draft effect: insert appends at the cursor.
 // Copy the result instead so a slow rewrite cannot overwrite edits or attachments.
 const DSH_GO_DEFERRED_MS = 60_000;
+// Protocol v1 caps one insert effect at 2,000 code points; a longer prediction
+// falls back to copy so it is not silently rejected by the bridge.
+const DSH_GO_INSERT_CHARS = 2000;
 const DSH_GO_COPY_CHARS = 8000;
 // The native toast is one line, and the bridge caps the WHOLE toast at 40 code
 // points — the prefix included. Budgeting the reason alone produced 52 (zh) and
@@ -2176,6 +2179,85 @@ function nativeRewrite(scope, config, draft, sessionId, locale, lifetime, window
 			const outcome = await enhance(scope, config, { draft, sessionId }, signal, lifetime, windowCache);
 			if (signal.aborted || lifetime.aborted) return;
 			return nativeRewriteEffects(outcome, draft, zh);
+		},
+	};
+}
+
+/** Turn one prediction outcome into native effects; never replace a non-empty draft. */
+function nativePredictEffects(outcome, zh) {
+	if (outcome?.ok !== true) {
+		if (outcome?.code === 'ABORTED') return undefined;
+		if (outcome?.code === 'TIMEOUT') {
+			return { toast: zh ? '预测超时，请稍后再试' : 'Prediction timed out; try again' };
+		}
+		if (outcome?.code === 'NO_MODEL') {
+			return { toast: zh ? '当前会话未选定模型，无法预测' : 'Pick a model for this chat first' };
+		}
+		return { toast: zh ? '预测失败，请稍后再试' : 'Prediction failed; try again' };
+	}
+	const suggestion = typeof outcome.suggestion === 'string'
+		? outcome.suggestion.replace(/\r\n?/gu, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/gu, '').trim()
+		: '';
+	if (suggestion.length === 0) {
+		switch (outcome.reason) {
+			case 'disabled':
+				return { toast: zh ? '请先在设置中开启输入预测' : 'Turn on predictions in Settings first' };
+			case 'context_disabled':
+				return { toast: zh ? '请先开启参考之前的对话' : 'Enable earlier messages to predict' };
+			case 'running':
+				return { toast: zh ? '回复生成中，稍后再试' : 'Reply in progress; try again' };
+			default:
+				return { toast: zh ? '暂时没有可用的预测' : 'No prediction available' };
+		}
+	}
+	const chars = [...suggestion].length;
+	if (chars <= DSH_GO_INSERT_CHARS) {
+		return {
+			insert: suggestion,
+			toast: zh ? '已填入预测，可继续修改' : 'Prediction inserted; edit or send',
+		};
+	}
+	if (chars <= DSH_GO_COPY_CHARS) {
+		return {
+			copy: suggestion,
+			toast: zh ? '预测较长，已复制，请粘贴' : 'Long prediction copied; paste it',
+		};
+	}
+	return { toast: zh ? '预测过长，请缩短后重试' : 'Prediction too long; try again' };
+}
+
+/**
+ * Native DSH Go next-prompt prediction. The phone composer cannot host the Web
+ * ghost-text layer, so a native capsule tap runs the same host prediction
+ * pipeline and asks the app to insert the result at the caret (never sends).
+ */
+function nativePredict(scope, config, draft, sessionId, locale, lifetime, windowCache, predictCache) {
+	const zh = /^zh(?:[-_]|$)/i.test(locale ?? '');
+	if (typeof draft === 'string' && draft.trim().length > 0) {
+		return { toast: zh ? '先清空输入框再预测' : 'Clear the draft to predict' };
+	}
+	const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+	if (sid.length === 0) {
+		return { toast: zh ? '先打开一个已回复的对话' : 'Open a chat with a reply first' };
+	}
+	const effective = liveConfig(scope, config);
+	if (effective.predictEnabled !== true) {
+		return { toast: zh ? '请先在设置中开启输入预测' : 'Turn on predictions in Settings first' };
+	}
+	if (effective.referenceContext === false) {
+		return { toast: zh ? '请先开启参考之前的对话' : 'Enable earlier messages to predict' };
+	}
+	if (scope.get('sessions')?.get(sid)?.running === true) {
+		return { toast: zh ? '回复生成中，稍后再试' : 'Reply in progress; try again' };
+	}
+	return {
+		pending: { label: zh ? '正在预测…' : 'Predicting…', timeoutMs: DSH_GO_DEFERRED_MS },
+		result: async (signal) => {
+			const outcome = await predictNextPrompt(
+				scope, config, { sessionId: sid }, signal, lifetime, windowCache, predictCache,
+			);
+			if (signal.aborted || lifetime.aborted) return undefined;
+			return nativePredictEffects(outcome, zh);
 		},
 	};
 }
@@ -2851,7 +2933,8 @@ function buildDshGoSettingsView(ctx, config, caps, llm = ctx.llm) {
 			placeholder: t('例如 Ctrl+J；留空表示不绑定', 'e.g. Ctrl+J; leave empty to unbind'),
 		}),
 		section(t('提示词预测', 'Prompt predictions')),
-		toggle('predictEnabled', t('显示输入预测', 'Show prompt predictions')),
+		toggle('predictEnabled', t('启用输入预测', 'Enable prompt predictions')),
+		hint(t('网页版在空输入框内以灰字显示；DSH Go 手机端清空输入框后点上方「预测」胶囊，结果会填入草稿而不发送。', 'Web shows ghost text in the empty composer; on DSH Go, clear the draft and tap Predict above the composer to insert a suggestion without sending.')),
 		toggle('predictUseCustomModel', t('用哪个模型预测', 'Which model predicts')),
 		{
 			type: 'select',
@@ -3022,8 +3105,14 @@ export function apply(ctx, rawConfig) {
 				nativeRewrite(scope, config, draft, sessionId, locale, lifetime.signal, windowCache)),
 			'dsh-prompt-rewriter: DSH Go composer action',
 		);
+		scope.effect(
+			() => scope.dshGo.on('predict-draft', ({ draft, sessionId }, { locale }) =>
+				nativePredict(scope, config, draft, sessionId, locale, lifetime.signal, windowCache, predictCache)),
+			'dsh-prompt-rewriter: DSH Go prediction action',
+		);
 		// The app renders this panel inside the plugin details page (Settings →
-		// Capabilities → Plugins → Prompt Enhance), not as a second composer capsule.
+		// Capabilities → Plugins → Prompt Enhance), not as a composer capsule;
+		// prediction has its own separate capsule above.
 		// Saving reuses buildSettingsPatch + settings.update, the browser route's path.
 		// A panel only exists on bridge protocol v1 apps that support panels.
 		if (typeof scope.dshGo.panel === 'function') {
