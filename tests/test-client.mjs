@@ -2872,7 +2872,15 @@ function makeFakeComposerDom(sessionId) {
 await test('prediction triggers after running->idle, ghosts inline, hides placeholder, and Tab inserts without sending', async () => {
 	settingsPayload = { ok: true, values: { predictEnabled: true } };
 	requests.length = 0;
-	nextResponse = { body: { ok: true, suggestion: '运行单元测试验证修改', roundKey: 'r-1' } };
+	nextResponse = {
+		body: {
+			ok: true,
+			suggestion: '运行单元测试验证修改',
+			roundKey: 'r-1',
+			mode: 'fork-prefix',
+			usage: { inputTokens: 4200, cacheReadTokens: 3980, outputTokens: 12 },
+		},
+	};
 	const registrations = installPlugin();
 	const helper = makeHelpers({ draft: '' });
 	const session = { running: true, blank: false, removed: false };

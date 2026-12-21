@@ -5,6 +5,42 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
+## [1.14.0] - 2026-12-21
+
+**中文**
+
+### 新增
+
+- DSH Go 手机端新增原生「预测」胶囊入口：清空输入框后点按，走与桌面/Web 相同的预测管线（默认关闭、关闭「参考之前的对话」时拦截、预算与流式拦截不变）生成下一条提示词，并以插入效果填入草稿（不自动发送，不依赖 Tab）。预测路径不把草稿文字发给模型（只判空），也不读取输入框内尚未发送的附件。受 DSH Go 仅支持插入、没有灰字预览或替换草稿的限制，空草稿时会带一个尾随空格；同一回合且同一模型路由下重复点按命中缓存、不重复计费；`predictMaxChars` 调高到 2000 以上时，超过 2000 字的预测改为复制并提示（默认上限 400、最高 4000）。
+- 预测入口（「预测」胶囊）与增强入口（「增强提示词」胶囊）职责区分：增强结果仍复制到剪贴板供粘贴；预测结果在结果到达前复核开关、会话 running、回合 roundKey 与 5 秒新鲜度，任一不满足就不插入而改为复制并提示；提示语使用「预测已生成」而非「已填入」。
+
+### 变更
+
+- 提示词预测升级为 Codex 风格的前缀复用采样：跟随当前会话模型时复用当前会话完整投影前缀（含 system、历史轮次、工具声明、完整工具输出与历史中已有的图片/文件块），实时拦截工具调用与助手口吻泄漏，争取 Prompt Cache 命中（是否命中取决于服务商）；固定单独模型或前缀不可复用时回退独立模式：只发送裁剪后的最近文字与工具名称（最多 12 条 / 4000 token，不读图片与附件，不含工具参数与工具输出正文）。
+- 预测预算与计费口径说明：`predictHistoryTokenBudget` / `predictHistoryMaxMessages` / `predictHistoryMessageChars` 仅对独立模式生效，前缀复用模式成本随会话长度增长；每次回复通常多一次预测调用，回退、重试或换一条时可能多次。默认关闭与关闭「参考之前的对话」时不读历史、不调模型的隐私边界保持不变。
+- 设置页「参考输入框里的图片」两态补充前缀复用例外说明（提示词预测跟随会话模型时仍复用含历史图片/文件块的前缀，不受本开关控制，关闭「参考之前的对话」时预测整体暂停）；README 中英文开关名与措辞同步对齐。
+
+### 修复
+
+- 极小 `predictHistoryTokenBudget`（0–2）无法容纳任何回合时，预测上下文提取现在返回不可用（`no_turn`），不再以空历史发起独立模式模型调用；正常预算行为不变。
+
+**English**
+
+### Added
+
+- Added a native Predict capsule on DSH Go mobile: after clearing the composer, tap it to run the same prediction pipeline as Desktop/Web (still off by default, blocked when earlier messages are off, with the same budgets and stream guards) and insert the predicted next prompt into the draft without sending or needing Tab. The prediction path does not send draft text to the model (it only checks emptiness) and never reads unsent composer attachments. Because DSH Go only supports insertion, there is no inline ghost preview, draft replacement or reroll shortcut; an empty draft receives one trailing space, repeated taps hit the cache without extra billing only for the same turn and the same model route, and predictions over 2,000 characters are copied with a hint when `predictMaxChars` is raised above 2000 (default 400, max 4000).
+- Kept the Rewrite capsule's clipboard behavior separate from the Predict capsule's insertion: before a prediction result is returned the host re-checks switches, running state, roundKey and a 5-second freshness window; if any check fails it copies instead of inserting, and the toast says the prediction is ready rather than claiming it was inserted.
+
+### Changed
+
+- Upgraded composer prompt predictions to Codex-style fork-prefix sampling: when following the session model, reuses the current session's full projected prefix (including the system message, earlier turns, tool declarations, complete tool outputs, and existing image/file blocks), intercepts accidental tool calls and assistant-voice bleed, and aims for provider Prompt Cache hits (whether one hits depends on the provider); pinning a separate model or hitting a non-forkable boundary falls back to standalone mode, which sends only trimmed recent text and tool names (up to 12 messages / 4,000 tokens, never images or attachments, and never raw tool arguments or tool output bodies).
+- Clarified prediction budgets and billing: `predictHistoryTokenBudget` / `predictHistoryMaxMessages` / `predictHistoryMessageChars` apply to standalone mode only, and fork-mode cost grows with conversation length; each reply usually makes one extra prediction call, but fallback, retries or reroll may make more. Default-off and `referenceContext` zero-read/zero-call privacy boundaries remain unchanged.
+- Clarified both states of the settings-page "Read images in the composer" switch: when prompt predictions follow the session model they still reuse the full prefix including earlier image/file blocks, not controlled by this switch; predictions pause entirely while "Read the earlier conversation" is off. Aligned English README switch names and wording.
+
+### Fixed
+
+- When an extremely small `predictHistoryTokenBudget` (0–2) cannot fit any turn, context extraction now reports `no_turn` instead of eligible-with-empty-turns, avoiding a wasted standalone model call with empty history; normal budgets are unchanged.
+
 ## [1.13.0] - 2026-12-17
 
 **中文**
@@ -443,7 +479,9 @@ English
 
 ## 链接
 
-[Unreleased]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.13.0...v1.14.0
+[1.13.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.10.3...v1.11.0

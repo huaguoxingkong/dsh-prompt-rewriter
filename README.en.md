@@ -33,7 +33,7 @@ Turn the half-formed sentence in your composer into a task brief you can actuall
 </p>
 
 - **One-click, in place**: the whale-tail button at the right of the composer fills in the goal, the format and the boundaries, then puts the result back in the composer.
-- **Codex-style prompt predictions**: after each assistant reply, ghosts your likely next prompt inside the empty composer — `Tab` to insert without sending, `Esc` to dismiss, `↻` / `Alt+↓` for another.
+- **Codex-style prompt predictions**: after each assistant reply, ghosts your likely next prompt inside the empty composer — `Tab` to insert without sending, `Esc` to dismiss, `↻` / `Alt+↓` for another. On DSH Go mobile, a native **Predict** capsule above the composer runs the prediction and inserts it into the draft without sending or needing `Tab` — see DSH Go.
 - **Three ways into the rule menu**: the button badge, a right-click on the button, or `Ctrl+J` — all open the same switcher.
 - **Undoable, with controls for context**: the button turns into an undo arrow when done; conversation, images and attachments each have their own switch.
 
@@ -58,7 +58,7 @@ Requires DeepSeek Harness (desktop or Web) and `node >= 22`. The settings live u
 
 **Other ways to install**
 
-- DSH Go App: open the plugin market, search for “Prompt Enhance”, and install 1.12.0 — no terminal needed.
+- DSH Go App: open the plugin market, search for “Prompt Enhance”, and install 1.13.0 — no terminal needed.
 - From source: `dsh plugin --profile web add github:huaguoxingkong/dsh-prompt-rewriter`. It runs the build step and may ask for permission the first time.
 - From a Release zip: download it from [Releases](https://github.com/huaguoxingkong/dsh-prompt-rewriter/releases), unzip, then `npm install && dsh plugin --profile web add .`.
 
@@ -66,7 +66,7 @@ Requires DeepSeek Harness (desktop or Web) and `node >= 22`. The settings live u
 
 ## DSH Go
 
-In the **DSH Go App plugin market**, search for “Prompt Enhance” and install 1.12.0 ([official market entry](https://github.com/ccch1mneyyy/dsh-go-market/blob/main/plugins/dsh-prompt-rewriter.json)) — no terminal needed.
+In the **DSH Go App plugin market**, search for “Prompt Enhance” and install 1.13.0 ([official market entry](https://github.com/ccch1mneyyy/dsh-go-market/blob/main/plugins/dsh-prompt-rewriter.json)) — no terminal needed.
 
 You can also install manually on a **DSH Go engine with the native plugin bridge**, such as the app's on-device engine. In the app's terminal, from the extracted or checked-out plugin directory, run:
 
@@ -77,9 +77,11 @@ dsh plugin --profile web add "$PWD"
 
 Keep the installation directory in place. Restart the in-app engine after updating code that is already loaded. Open a chat, type a draft, and tap **Rewrite** above the composer. Allow draft access when prompted. The result is copied to the clipboard: select and replace the original draft by pasting, then send it yourself if you wish. You can keep typing while the rewrite runs; it never edits or sends your draft.
 
-On newer DSH Go builds with plugin details pages, open Settings → Capabilities → Plugins → Prompt Enhance and use the embedded **Enhance settings** panel to edit and save the model, rule set, references, shortcut and prompt-prediction settings right there; no extra composer capsule is added. Custom rules over the panel's 2,000-character input cap are shown read-only with their rule count and length; edit them on the web or desktop settings page.
+On newer DSH Go builds with plugin details pages, open Settings → Capabilities → Plugins → Prompt Enhance and use the embedded **Enhance settings** panel to edit and save the model, rule set, references, shortcut and prompt-prediction settings right there; the settings panel itself adds no extra composer capsule (the prediction entry is a separate **Predict** capsule described below). Custom rules over the panel's 2,000-character input cap are shown read-only with their rule count and length; edit them on the web or desktop settings page.
 
-The native action uses the same model, rules and conversation-context preferences as the Web action. It receives only the draft text, not unsent composer attachments. DSH Go supports inserting and copying, but does not expose a replace-draft effect, so the native action uses the clipboard. Results over its 8,000-character Unicode limit are reported, not truncated. The action requires a bridge with deferred effects (0.3.0+) and does not appear on hosts or relays that lack the bridge routes. In-place rewriting and undo on Desktop and Web are unchanged. See [DSH Go host compatibility](https://github.com/ccch1mneyyy/dsh-Go/blob/main/docs/plugins/en/hosts.md).
+The phone's prediction entry is the native **Predict** capsule above the composer: in a conversation where the assistant has replied, clear the draft and tap it (draft access is asked once per plugin and host, so no prompt appears if Rewrite already got it); the plugin runs the same prediction pipeline as Desktop/Web. The prediction path does not send draft text to the model (it only checks whether the draft is empty) and never reads unsent composer attachments. The capsule shows progress while waiting, then the suggestion is inserted into the draft without sending, ready to edit or send. It is off by default; when **Enable prompt predictions** or **Use earlier messages** is off, a tap only shows a hint and makes no model call or history read, even if the draft is non-empty (the enable hint comes first). Before a result is returned, the host re-checks the switches, whether the session is running, whether the turn changed, and whether more than 5 seconds passed since the tap; if any check fails, it does not insert and copies the prediction with a hint instead (after 5 seconds or when the chat updated). DSH Go's native composer only supports insertion: there is no inline ghost preview, draft replacement, or Tab/Esc/↻ shortcut; on an empty draft the app adds one trailing space; repeated taps hit the cache without billing again only for the same turn and the same model route (changing the model or reasoning effort requests again); predictions over 2,000 characters are copied with a hint when `predictMaxChars` is raised above 2000 (default 400, max 4000; the over-8000 guard is normally unreachable). Requires a bridge with deferred effects (0.3.0+).
+
+The **Rewrite** action (the Rewrite capsule above the composer) uses the same model, rules and conversation-context preferences as the Web action. It receives only the draft text, not unsent composer attachments. DSH Go does not expose a replace-draft effect, so the rewrite result is copied to the clipboard for you to select and paste over the draft; results over its 8,000-character Unicode limit are reported, not truncated. The **Predict** action (the Predict capsule) does not send draft text to the model, only checks emptiness; its result is normally inserted into the draft, and copied with a hint when insertion cannot be confirmed. Both actions require a bridge with deferred effects (0.3.0+) and do not appear on hosts or relays that lack the bridge routes. In-place rewriting and undo on Desktop and Web are unchanged. See [DSH Go host compatibility](https://github.com/ccch1mneyyy/dsh-Go/blob/main/docs/plugins/en/hosts.md).
 
 ## Who it is for
 
@@ -126,11 +128,13 @@ The rule set can be switched (Legacy / Intent-first / WorkBuddy) without changin
 - **You can switch away while it runs**: the task keeps running in the background and writes the result back when you return; two sessions can each run one independently.
 - **With attachments or links in the composer**: attachments and links count as “what you already said”; the rewrite only touches the sentence next to them, and the references and link chips stay intact.
 - **Slash command**: run `/rewrite <draft>` (or `/prompt-rewrite` if another plugin owns `/rewrite`) on Desktop or Web to rewrite a draft using your current model, rule set, context, and attachment settings without sending a message to the agent. Verified on Desktop and Web; not yet verified on DS Harness Remote or DSH Go.
-- **Prompt predictions (Codex-style, off by default)**: once enabled under `Settings → Prompt Enhance → Prompt predictions`, after the assistant finishes a turn and the composer is empty, the plugin reads recent conversation text (up to 12 messages / 4,000 tokens; never images or attachments; paused automatically when "Read the earlier conversation" is off) and ghosts a predicted next message right inside the composer:
+- **Prompt predictions (Codex-style, off by default)**: once enabled under `Settings → Prompt Enhance → Prompt predictions`, after the assistant finishes a turn and the composer is empty, the plugin ghosts a predicted next message right inside the composer (following the session model reuses the current session's full projected prefix — including the system message, earlier turns, tool declarations, complete tool outputs, and existing image/file blocks — aiming for Prompt Cache hits (whether one hits depends on the provider); pinning a separate model or falling back to standalone mode sends only trimmed recent text and tool names, up to 12 messages / 4,000 tokens, never images or attachments; `predictHistoryTokenBudget` and the other budgets apply to standalone mode only, and fork-mode cost grows with conversation length; usually one extra prediction call per reply, but fallback, retries or reroll may make more; paused automatically when "Read the earlier conversation" is off):
   - Press `Tab` to insert it as an editable draft (never sends automatically, undoable via `Ctrl+Z`, and ready for the whale-tail rewriter if you want to expand it further);
   - Press `Esc` to dismiss it for that turn; typing hides it immediately, and clearing the draft restores the cached turn prediction without re-calling the model;
   - Click `↻` or press `Alt+↓` to request a different candidate while avoiding previously shown ones;
   - Shortcuts are scoped strictly to the focused composer of the active session and respect CJK IME composition as well as open `/` command, `@` mention, or rule menus. Toggle or pin a dedicated fast model under `Settings → Prompt Enhance → Prompt predictions`.
+
+On DSH Go mobile the web ghost-text layer is unavailable; clear the composer and tap the native Predict capsule above it to run the same pipeline and insert a suggestion without sending (no inline preview or shortcuts), as described under DSH Go.
 
 ---
 
@@ -209,12 +213,12 @@ The entry is `Settings → Prompt Enhance`. Eight switches and three pickers (re
 | Which model rewrites | Off | Off: follow the current conversation's model. On: pin the model chosen in the picker. |
 | Rule set | **Legacy (stable)** | One of Legacy / Intent-first / WorkBuddy; differences below. |
 | Read the earlier conversation | **On** | Reads what came before. More accurate, but more tokens and slower on long chats. |
-| Read images in the composer | **On** | Images in the composer take part. Images from earlier messages are never read. |
-| Read attachment content | **On** | On: up to 2 non-image attachments, 5 MiB each, text files send a 6000-character preview. Off: only up to 8 file names. |
+| Read images in the composer | **On** | Images in the composer take part. Enhancement never reads images from earlier messages; prompt predictions reuse the full prefix when following the session model (including earlier image/file blocks), not controlled by this switch; predictions pause entirely while “Read the earlier conversation” is off — see above. |
+| Read attachment content | **On** | On: up to 2 non-image attachments, 5 MiB each, text files send a 6000-character preview. Off: only up to 8 file names. Enhancement never reads earlier attachments; prompt predictions reuse the full prefix when following the session model (including earlier attachments), not controlled by this switch — see above. |
 | Enhance shortcut | **On** | Enables the keyboard shortcut; on by default, can be turned off or rebound here. |
 | Rule-set shortcut | **On** | Press `Ctrl+J` to switch rule sets; turning it off keeps the combination and turning it back on restores it. |
-| Show prompt predictions | Off | Off (default): no prediction requests are sent. On: after each assistant reply, reads recent conversation text (up to 12 messages / 4,000 tokens; never images or attachments) to ghost the predicted next prompt in the empty composer; `Tab` inserts without sending. Pauses automatically while “Read the earlier conversation” is off. |
-| Which model predicts | Off | Off: follow the current conversation's model. On: always use the selected model for predictions (a fast lightweight model is recommended). |
+| Enable prompt predictions | Off | Off (default): no prediction requests or history reads; on DSH Go the Predict capsule only shows a hint without calling a model. On: after each assistant reply, ghosts the predicted next prompt in the empty composer (following the session model reuses the current session's full projected prefix, including earlier tool outputs and existing image/file blocks, aiming for Prompt Cache hits; a pinned separate model or fallback reads up to 12 messages / 4,000 tokens of text and tool names, never images or attachments); `Tab` inserts without sending; on DSH Go mobile, clear the composer and tap the Predict capsule to insert a suggestion without sending. Pauses automatically while “Read the earlier conversation” is off. Usually one extra call per reply; fallback, retries or reroll may make more. |
+| Which model predicts | Off | Off (recommended): follows the current conversation's model and reuses the full projected prefix (Prompt Cache hits depend on the provider) for highest accuracy. On: pins a separate model that sends only trimmed text and tool names (cannot share the parent session prefix/cache). |
 
 **The three rule sets**
 
@@ -242,8 +246,8 @@ Send the meta prompt to your own AI; it will generate a rule set for your habits
 </p>
 
 - **Conversation**: a small blue dot at the button's lower-right means it will read what was said earlier; without the dot it reads the current draft only. The dot describes **what clicking now would do**, so it hides while running, comes back after a failure and disappears when the button shows the undo arrow.
-- **Images**: only images **in the current composer**; images in earlier messages are never read — old screenshots are slow and easy to misread, and that boundary is deliberate.
-- **Attachments**: only non-image files **in the current composer**; attachments uploaded earlier are not read. At most 2 files, 5 MiB each, and text files only send a 6000-character preview; with the switch off, only up to 8 file names are sent.
+- **Images**: only images **in the current composer**; the enhance button never reads images from earlier messages — old screenshots are slow and easy to misread, and that boundary is deliberate. Prompt predictions reuse the full prefix when following the session model (including earlier image/file blocks), not controlled by this switch; predictions pause entirely while “Read the earlier conversation” is off.
+- **Attachments**: only non-image files **in the current composer**; the enhance button never reads attachments uploaded earlier. At most 2 files, 5 MiB each, and text files only send a 6000-character preview; with the switch off, only up to 8 file names are sent. Prompt predictions reuse the full prefix when following the session model (including earlier attachments), not controlled by the “Read attachment content” switch; predictions pause entirely while “Read the earlier conversation” is off.
 - What reaches the prompt is the **readable file name**, not a full path such as `@D:\...`; links keep only the domain. Your local directory layout is never copied out.
 
 ---
@@ -284,17 +288,17 @@ Every key under the plugin's profile entry is optional. The first fifteen are ma
     predictMaxChars: 400       # prediction length cap
     predictMaxOutputTokens: 320 # prediction output token budget
     predictTimeoutMs: 25000    # prediction timeout (ms)
-    predictHistoryTokenBudget: 4000 # token budget for prediction context
-    predictHistoryMaxMessages: 12   # max recent messages for prediction
-    predictHistoryMessageChars: 2400 # char cap per prediction history message
+    predictHistoryTokenBudget: 4000 # standalone mode only: token budget for prediction context (fork mode is not capped by it)
+    predictHistoryMaxMessages: 12   # standalone mode only: max recent messages
+    predictHistoryMessageChars: 2400 # standalone mode only: character cap per history message
 ```
 
 ---
 
 ## How it works
 
-- **Host (`index.js`)**: registers `POST /api/prompt-enhance` (rewrite), `POST /api/prompt-enhance/predict` (next-prompt prediction), and `GET/POST /api/prompt-enhance/settings` (settings) through `ctx.connection.fetch`, inheriting Harness auth and origin checks.
-- **Host request path**: reads the session projection for the current model, selects `legacy-rules.mjs` / `intent-first-rules.mjs` / `workbuddy-rules.mjs` for rewriting or `prediction-rules.mjs` for predictions (with per-turn caching, `SKIP` filtering, and reasoning-effort fallback), then generates through `ctx.llm`.
+- **Host (`index.js`)**: registers `POST /api/prompt-enhance` (rewrite), `POST /api/prompt-enhance/predict` (next-prompt prediction), and `GET/POST /api/prompt-enhance/settings` (settings) through `ctx.connection.fetch`, inheriting Harness auth and origin checks; it also registers the native DSH Go `composer.actions` (`rewrite-draft` and `predict-draft`) and the embedded **Enhance settings** panel through `ctx.dshGo`.
+- **Host request path**: reads the session projection for the current model, selects `legacy-rules.mjs` / `intent-first-rules.mjs` / `workbuddy-rules.mjs` for rewriting or `prediction-rules.mjs` for predictions (reusing the parent `requestHeader`, `toolHistory`, and native `messages` prefix aiming for Prompt Cache hits with tool-call interception when following the session model, falling back to standalone mode with trimmed text and tool names only across models, pinned models or fallbacks; plus per-turn caching, `SKIP` filtering, and reasoning-effort fallback), then generates through `ctx.llm`.
 - **Client (`client.js`)**: renders the rewrite button in `conversation.input.right`, mounts the view-only ghost-text prediction controller in `conversation.composer.dock` (overlaying `[data-composer-input]` without mutating Lexical until `Tab` calls `inputActions.insertText`), and renders the settings page in `settings.section`.
 
 A few design notes:
@@ -308,10 +312,10 @@ A few design notes:
 
 ## Known limitations
 
-- Images in earlier messages do not take part (deliberate: only composer images are read).
+- Images in earlier messages do not take part in enhancement (deliberate: only composer images are read); prompt predictions reuse the full prefix when following the session model (including earlier image/file blocks).
 - Replacement is not streamed: the button shows an animation until the rewrite completes.
 - The model picker calls the Host's `remote.models.catalog()` first (DSH 0.2.3-alpha.3+), falling back to `remote.session.modelCatalog` on older Hosts; both paths are verified, and an unavailable catalog is reported instead of showing an empty list.
-- Attachments are read only from the current composer: earlier uploads do not take part, and one run reads at most 2 files of 5 MiB each.
+- Attachments are read only from the current composer: earlier uploads do not take part in enhancement, and one run reads at most 2 files of 5 MiB each; prompt predictions reuse the full prefix when following the session model (including earlier attachments).
 - The WorkBuddy rule has no verbatim-fidelity clause; long drafts are compressed to about 800 characters.
 
 ---
@@ -324,7 +328,7 @@ A few design notes:
 
 **Will it ask me questions?** No question appears in the result. None of the rule sets answers the request itself; Legacy and Intent-first explicitly forbid questions, and WorkBuddy only forbids “answering the question” — if it returns a question the plugin drops it, retries with Legacy when the whole answer is a question, and otherwise keeps your draft.
 
-**Do my attachments get sent out?** Only when “Read attachment content” is on: up to 2 non-image attachments from the current composer, 5 MiB each, text files send a 6000-character preview. With it off, only file names are sent.
+**Do my attachments get sent out?** Enhancement sends them only when “Read attachment content” is on: up to 2 non-image attachments from the current composer, 5 MiB each, text files send a 6000-character preview. With it off, only file names are sent. Prompt predictions following the session model reuse the full prefix (including earlier attachments), not controlled by “Read attachment content”.
 
 ---
 

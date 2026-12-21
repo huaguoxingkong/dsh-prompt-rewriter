@@ -23,7 +23,7 @@ import { zstdDecompressSync } from 'node:zlib';
 import z from '@deepseek-ai/schemastery';
 import { INTENT_FIRST_RULES } from './intent-first-rules.mjs';
 import { LEGACY_RULES } from './legacy-rules.mjs';
-import { PREDICT_SYSTEM_PROMPT, buildPredictionUserContent, extractPredictionTurns, normalizePredictionOutput, predictionFingerprint } from './prediction-rules.mjs';
+import { PREDICT_SYSTEM_PROMPT, buildForkPredictionPrompt, buildPredictionUserContent, canForkPrefix, extractPredictionTurns, extractUserStyleCue, normalizePredictionOutput, predictionFingerprint } from './prediction-rules.mjs';
 import { WORKBUDDY_RULES } from './workbuddy-rules.mjs';
 
 const RULE_SET_LEGACY = 'legacy';
@@ -92,7 +92,7 @@ export const Config = z.object({
 	/** User-supplied rule sets, stored as a JSON array string; `[]` when none exist. */
 	customRules: z.string().volatile().description({ zh: '自定义规则', en: 'Custom rules' }),
 	/** Codex-style composer predictions after an assistant reply. */
-	predictEnabled: z.boolean().volatile().description({ zh: '显示输入预测', en: 'Show prompt predictions' }),
+	predictEnabled: z.boolean().volatile().description({ zh: '启用输入预测', en: 'Enable prompt predictions' }),
 	/** Off means "follow the session's model" for predictions too. */
 	predictUseCustomModel: z.boolean().volatile().description({ zh: '用哪个模型预测', en: 'Which model predicts' }),
 	predictProvider: z.string().volatile().description({ zh: '预测服务商', en: 'Prediction provider' }),
@@ -1415,22 +1415,212 @@ function rememberPrediction(cache, sessionId, entry) {
 	cache.set(sessionId, entry);
 }
 
+/** Read the parent session's latest canonical request header (`config`, `tools`), if exposed. */
+function readRequestHeader(session) {
+	if (session === undefined || typeof session.requestHeader !== 'function') return undefined;
+	try {
+		return session.requestHeader() ?? undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Read the parent session's tool-history snapshot, if exposed. */
+function readToolHistory(session) {
+	if (session === undefined || typeof session.toolHistory !== 'function') return undefined;
+	try {
+		return session.toolHistory() ?? undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Extract compact cache/token usage metrics from a stream usage chunk. */
+function pickPredictionUsage(raw) {
+	if (raw === null || typeof raw !== 'object') return undefined;
+	const out = {};
+	if (Number.isFinite(raw.inputTokens)) out.inputTokens = raw.inputTokens;
+	if (Number.isFinite(raw.cacheReadTokens)) out.cacheReadTokens = raw.cacheReadTokens;
+	if (Number.isFinite(raw.cacheWriteTokens)) out.cacheWriteTokens = raw.cacheWriteTokens;
+	if (Number.isFinite(raw.outputTokens)) out.outputTokens = raw.outputTokens;
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** True when a stream chunk indicates the model attempted to invoke a tool. */
+function isToolCallChunk(chunk) {
+	if (!chunk || typeof chunk !== 'object') return false;
+	if (chunk.type === 'tool-call-delta') return true;
+	if (chunk.type === 'block-start' && (chunk.blockType === 'tool-call' || chunk.blockType === 'tool_use')) return true;
+	if (chunk.type === 'block-end' && (chunk.block?.type === 'tool-call' || chunk.block?.type === 'tool_use')) return true;
+	return false;
+}
+
 /**
- * Pick a fast reasoning effort for prediction calls when the inherited route
- * already enables reasoning. Returns undefined for non-reasoning routes so
- * adapters that reject unknown effort params stay untouched.
+ * Pick a fast low reasoning effort when the parent route uses heavy reasoning
+ * (`high`/`max`), leaving `off`/`none`/`minimal`/`low`/unset verbatim so
+ * `thinking` mode never flips between enabled and disabled. This changes the
+ * request parameters, so Prompt Cache hits remain best-effort.
  */
 function predictionReasoningEffort(route) {
 	if (typeof route?.reasoningEffort !== 'string' || route.reasoningEffort.length === 0) return undefined;
 	const lower = route.reasoningEffort.toLowerCase();
-	if (lower === 'none' || lower === 'minimal' || lower === 'low') return route.reasoningEffort;
+	if (lower === 'off' || lower === 'none' || lower === 'minimal' || lower === 'low') return route.reasoningEffort;
 	return 'low';
 }
 
 /**
- * Execute one lightweight prediction completion with automatic fallback when a
- * provider rejects the downgraded reasoningEffort or spends its initial budget
- * on thinking (issue #13 pattern).
+ * DeepSeek adapters map `sessionId` to the `x-deepseek-harness-session-id`
+ * request header. Prediction calls are separate fork requests, so we follow
+ * the existing enhance path and omit it for DeepSeek; other adapters receive it.
+ */
+function predictionSessionOption(route, sessionId) {
+	return sessionId === undefined || route.provider.toLowerCase().includes('deepseek') ? {} : { sessionId };
+}
+
+/**
+ * Execute Codex-style **Fork-Prefix Sampling** on the parent session's exact
+ * `(system, tools, toolHistory, messages)` prefix so the model sees full thread
+ * context & tool outputs and hits provider Prompt Cache.
+ *
+ * Returns `{ text, reason, mode: 'fork-prefix', usage, fallbackEligible }` where
+ * `fallbackEligible: true` lets the caller fall back cleanly to Standalone Mode
+ * if the model attempted a tool call or slipped into assistant persona.
+ */
+async function generateForkPrediction(scope, config, route, header, derived, toolHistory, avoid, signal, windowCache, sessionId) {
+	const llm = scope.llm;
+	if (llm === undefined) throw new EnhanceFailure('UNAVAILABLE', '当前运行的 Harness 未提供模型服务，无法预测提示词。');
+	const providers = llm.listProviders();
+	if (!providers.some((entry) => entry.id === route.provider)) {
+		throw new EnhanceFailure('NO_ADAPTER', `模型提供商「${route.provider}」未启用，无法预测提示词。`);
+	}
+
+	const styleCue = extractUserStyleCue(derived);
+	const appendedTurn = {
+		role: 'user',
+		content: [{ type: 'text', text: buildForkPredictionPrompt(avoid, styleCue) }],
+	};
+	const messages = [...derived, appendedTurn];
+	const limits = await resolveTokenCeiling(scope, route, signal, config, windowCache);
+	const ceiling = limits.ceiling;
+	const parentEffort = header?.config?.reasoningEffort ?? route.reasoningEffort;
+	let effort = predictionReasoningEffort({ reasoningEffort: parentEffort });
+	let budget = Math.min(config.predictMaxOutputTokens + (effort !== undefined && effort !== 'off' && effort !== 'none' ? 640 : 0), ceiling);
+
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		const prepareConfig = {
+			...header.config,
+			provider: route.provider,
+			model: route.model,
+			maxTokens: Math.min(budget, ceiling),
+		};
+		if (effort === undefined) delete prepareConfig.reasoningEffort;
+		else prepareConfig.reasoningEffort = effort;
+
+		let call;
+		try {
+			call = await llm.prepareCall(prepareConfig, signal);
+		} catch (error) {
+			if (signal.aborted) throw error;
+			if (attempt === 0 && effort !== parentEffort) {
+				effort = parentEffort;
+				continue;
+			}
+			return { text: null, reason: 'fork_prepare_failed', mode: 'fork-prefix', fallbackEligible: true };
+		}
+
+		const localAbort = new AbortController();
+		const callSignal = AbortSignal.any([signal, localAbort.signal]);
+		let text = '';
+		let finish;
+		let usage;
+		let reasoningChars = 0;
+		let attemptedToolCall = false;
+
+		try {
+			for await (const chunk of call.stream({
+				...call.config,
+				messages,
+				...(toolHistory === undefined ? {} : { toolHistory }),
+				...(header.tools === undefined ? {} : { tools: header.tools }),
+				signal: callSignal,
+				...predictionSessionOption(route, sessionId),
+			})) {
+				signal.throwIfAborted();
+				if (isToolCallChunk(chunk)) {
+					attemptedToolCall = true;
+					localAbort.abort();
+					break;
+				}
+				if (chunk.type === 'text-delta') {
+					text += chunk.text;
+					if (text.length > config.predictMaxChars * 4) {
+						localAbort.abort();
+						return { text: null, reason: 'too_long', mode: 'fork-prefix', usage, fallbackEligible: false };
+					}
+				} else if (chunk.type === 'reasoning-delta') {
+					reasoningChars += typeof chunk.text === 'string' ? chunk.text.length : 0;
+				} else if (chunk.type === 'usage') {
+					usage = pickPredictionUsage(chunk.usage) ?? usage;
+				} else if (chunk.type === 'finish') {
+					finish = chunk.reason;
+				}
+			}
+		} catch (error) {
+			if (attemptedToolCall) {
+				return { text: null, reason: 'tool_call_attempted', mode: 'fork-prefix', usage, fallbackEligible: true };
+			}
+			if (signal.aborted) throw error;
+			if (attempt === 0 && effort !== parentEffort) {
+				effort = parentEffort;
+				continue;
+			}
+			return { text: null, reason: 'fork_stream_failed', mode: 'fork-prefix', usage, fallbackEligible: true };
+		}
+
+		signal.throwIfAborted();
+		if (attemptedToolCall || finish?.kind === 'tool-calls') {
+			return { text: null, reason: 'tool_call_attempted', mode: 'fork-prefix', usage, fallbackEligible: true };
+		}
+
+		if (finish !== undefined && (finish.kind === 'error' || finish.kind === 'aborted')) {
+			const failure = finish.failure;
+			const code = typeof failure?.code === 'string' ? failure.code : 'UNKNOWN';
+			if (finish.kind === 'error' && attempt === 0 && effort !== parentEffort && text.trim().length === 0) {
+				effort = parentEffort;
+				continue;
+			}
+			if (finish.kind === 'error' && attempt === 0 && budget < ceiling && text.trim().length === 0
+				&& (reasoningChars > 0 || namesOutputLimit(code, failure?.message))) {
+				budget = Math.min(budget * 2 + 800, ceiling);
+				continue;
+			}
+			return { text: null, reason: 'fork_error', mode: 'fork-prefix', usage, fallbackEligible: true };
+		}
+
+		const normalized = normalizePredictionOutput(text, config.predictMaxChars);
+		if (normalized.text !== null) {
+			return { ...normalized, mode: 'fork-prefix', usage, fallbackEligible: false };
+		}
+		if (normalized.reason === 'assistant_voice') {
+			return { ...normalized, mode: 'fork-prefix', usage, fallbackEligible: true };
+		}
+		if (normalized.reason === 'skipped' || normalized.reason === 'too_long') {
+			return { ...normalized, mode: 'fork-prefix', usage, fallbackEligible: false };
+		}
+		if (attempt === 0 && (reasoningChars > 0 || finish?.kind === 'max-tokens') && budget < ceiling) {
+			budget = Math.min(budget * 2 + 800, ceiling);
+			continue;
+		}
+		return { text: null, reason: 'empty', mode: 'fork-prefix', usage, fallbackEligible: true };
+	}
+
+	return { text: null, reason: 'empty', mode: 'fork-prefix', fallbackEligible: true };
+}
+
+/**
+ * Execute one lightweight standalone prediction completion with automatic
+ * fallback when a provider rejects the downgraded reasoningEffort or spends
+ * its initial budget on thinking (issue #13 pattern).
  */
 async function generatePrediction(scope, config, route, turns, avoid, signal, windowCache, sessionId) {
 	const llm = scope.llm;
@@ -1444,7 +1634,7 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 	const limits = await resolveTokenCeiling(scope, route, signal, config, windowCache);
 	const ceiling = limits.ceiling;
 	let effort = predictionReasoningEffort(route);
-	let budget = Math.min(config.predictMaxOutputTokens + (effort !== undefined ? 640 : 0), ceiling);
+	let budget = Math.min(config.predictMaxOutputTokens + (effort !== undefined && effort !== 'off' && effort !== 'none' ? 640 : 0), ceiling);
 
 	for (let attempt = 0; attempt < 2; attempt += 1) {
 		let call;
@@ -1460,8 +1650,6 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 			);
 		} catch (error) {
 			if (signal.aborted) throw error;
-			// A model/adapter that rejects our downgraded effort parameter falls back
-			// cleanly to omitting reasoningEffort on the second attempt.
 			if (effort !== undefined && attempt === 0) {
 				effort = undefined;
 				continue;
@@ -1472,21 +1660,23 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 
 		let text = '';
 		let finish;
+		let usage;
 		let reasoningChars = 0;
 		for await (const chunk of call.stream({
 			...call.config,
 			system: PREDICT_SYSTEM_PROMPT,
 			messages,
 			signal,
-			...(sessionId === undefined || route.provider.toLowerCase().includes('deepseek') ? {} : { sessionId }),
+			...predictionSessionOption(route, sessionId),
 		})) {
 			signal.throwIfAborted();
 			if (chunk.type === 'text-delta') {
 				text += chunk.text;
-				// Suggestions are concise; stop runaway output early.
-				if (text.length > config.predictMaxChars * 4) return { text: null, reason: 'too_long' };
+				if (text.length > config.predictMaxChars * 4) return { text: null, reason: 'too_long', mode: 'standalone', usage };
 			} else if (chunk.type === 'reasoning-delta') {
 				reasoningChars += typeof chunk.text === 'string' ? chunk.text.length : 0;
+			} else if (chunk.type === 'usage') {
+				usage = pickPredictionUsage(chunk.usage) ?? usage;
 			} else if (chunk.type === 'finish') {
 				finish = chunk.reason;
 			}
@@ -1509,16 +1699,32 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
 		}
 
 		const normalized = normalizePredictionOutput(text, config.predictMaxChars);
-		if (normalized.text !== null) return normalized;
-		if (normalized.reason === 'skipped' || normalized.reason === 'too_long') return normalized;
+		if (normalized.text !== null) return { ...normalized, mode: 'standalone', usage };
+		if (normalized.reason === 'skipped' || normalized.reason === 'too_long' || normalized.reason === 'assistant_voice') {
+			return { ...normalized, mode: 'standalone', usage };
+		}
 		if (attempt === 0 && (reasoningChars > 0 || finish?.kind === 'max-tokens') && budget < ceiling) {
 			budget = Math.min(budget * 2 + 800, ceiling);
 			continue;
 		}
-		return { text: null, reason: 'empty' };
+		return { text: null, reason: 'empty', mode: 'standalone', usage };
 	}
 
-	return { text: null, reason: 'empty' };
+	return { text: null, reason: 'empty', mode: 'standalone' };
+}
+
+/** Run one prediction pass: prefer Codex Fork-Prefix Mode when prefix matches route, else Standalone Mode. */
+async function runPredictionOnce(scope, config, route, header, derived, toolHistory, turns, avoid, signal, windowCache, sessionId) {
+	const headerMatchesRoute = header?.config !== undefined
+		&& header.config.provider === route.provider
+		&& header.config.model === route.model;
+	if (config?.predictUseCustomModel !== true && headerMatchesRoute && canForkPrefix(derived)) {
+		const forkOutcome = await generateForkPrediction(
+			scope, config, route, header, derived, toolHistory, avoid, signal, windowCache, sessionId,
+		);
+		if (!forkOutcome.fallbackEligible) return forkOutcome;
+	}
+	return generatePrediction(scope, config, route, turns, avoid, signal, windowCache, sessionId);
 }
 
 /**
@@ -1526,7 +1732,12 @@ async function generatePrediction(scope, config, route, turns, avoid, signal, wi
  *
  * Follows OpenAI Codex Composer Predictions semantics:
  * - strictly turn-bound via `roundKey`;
- * - skips silently on disabled switch, blank session, running turn, or low-value replies;
+ * - skips silently on disabled switch, `referenceContext: false`, blank session,
+ *   running turn, or low-value replies;
+ * - reuses the parent thread's exact `(system, tools, toolHistory, messages)`
+ *   prefix when running on the session's model (best-effort Prompt Cache),
+ *   falling back to Standalone Mode with trimmed text and tool names when a
+ *   separate model is pinned or needed;
  * - caches per session + round + route so re-clearing the composer never re-bills;
  * - supports explicit reroll with candidate avoidance and one dedup retry.
  */
@@ -1548,11 +1759,21 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 		return { ok: true, suggestion: null, roundKey: '', reason: 'running' };
 	}
 
-	const route = resolvePredictRoute(scope, sessionId, effective);
+	const header = readRequestHeader(session);
+	const route = resolvePredictRoute(scope, sessionId, effective) ?? (
+		typeof header?.config?.provider === 'string' && typeof header?.config?.model === 'string'
+			? {
+				provider: header.config.provider,
+				model: header.config.model,
+				...(header.config.reasoningEffort === undefined ? {} : { reasoningEffort: header.config.reasoningEffort }),
+			}
+			: undefined
+	);
 	if (route === undefined) return failure('NO_MODEL', '当前会话未选定模型，无法预测提示词。');
 
 	const signal = AbortSignal.any([requestSignal, lifetime, AbortSignal.timeout(effective.predictTimeoutMs)]);
 	const derived = readDerivedMessages(scope, sessionId);
+	const toolHistory = readToolHistory(session);
 	const contextWindow = await resolveContextWindow(scope, route, signal, windowCache);
 	const budget = Math.min(
 		effective.predictHistoryTokenBudget,
@@ -1571,7 +1792,7 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 	}
 
 	const reroll = payload?.reroll === true;
-	const routeKey = `${route.provider}\u0000${route.model}`;
+	const routeKey = `${route.provider}\u0000${route.model}\u0000${effective.predictUseCustomModel === true ? 'pin' : 'follow'}`;
 	const cached = predictCache.get(sessionId);
 	const rawAvoid = Array.isArray(payload?.avoid)
 		? payload.avoid.filter((item) => typeof item === 'string' && item.trim().length > 0).map((item) => item.trim())
@@ -1584,6 +1805,7 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 			suggestion: cached.suggestion,
 			roundKey: cached.roundKey,
 			cached: true,
+			...(cached.mode ? { mode: cached.mode } : {}),
 			...(cached.suggestion === null ? { reason: cached.reason ?? 'skipped' } : {}),
 			model: { provider: route.provider, model: route.model },
 		};
@@ -1598,29 +1820,31 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 	const avoidFingerprints = new Set(avoidList.map(predictionFingerprint).filter((fp) => fp.length > 0));
 
 	try {
-		let outcome = await generatePrediction(
-			scope, effective, route, extracted.turns, avoidList, signal, windowCache, sessionId,
+		let outcome = await runPredictionOnce(
+			scope, effective, route, header, derived, toolHistory, extracted.turns, avoidList, signal, windowCache, sessionId,
 		);
 		let dedupRetry = false;
 		if (reroll && outcome.text !== null && avoidFingerprints.has(predictionFingerprint(outcome.text))) {
 			dedupRetry = true;
 			const expandedAvoid = [...avoidList, outcome.text];
-			const retry = await generatePrediction(
-				scope, effective, route, extracted.turns, expandedAvoid, signal, windowCache, sessionId,
+			const retry = await runPredictionOnce(
+				scope, effective, route, header, derived, toolHistory, extracted.turns, expandedAvoid, signal, windowCache, sessionId,
 			);
 			if (retry.text !== null && !avoidFingerprints.has(predictionFingerprint(retry.text))) {
 				outcome = retry;
 			} else {
-				outcome = { text: null, reason: 'duplicate' };
+				outcome = { text: null, reason: 'duplicate', mode: retry.mode ?? outcome.mode, usage: retry.usage ?? outcome.usage };
 			}
 		}
 
+		signal.throwIfAborted();
 		if (outcome.text !== null || !reroll) {
 			rememberPrediction(predictCache, sessionId, {
 				roundKey: extracted.roundKey,
 				routeKey,
 				suggestion: outcome.text,
 				reason: outcome.reason,
+				mode: outcome.mode,
 			});
 		}
 		return {
@@ -1628,6 +1852,8 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 			suggestion: outcome.text,
 			roundKey: extracted.roundKey,
 			cached: false,
+			mode: outcome.mode,
+			...(outcome.usage === undefined ? {} : { usage: outcome.usage }),
 			...(dedupRetry ? { dedupRetry: true } : {}),
 			...(outcome.text === null ? { reason: outcome.reason ?? 'skipped' } : {}),
 			model: { provider: route.provider, model: route.model },
@@ -1878,6 +2104,13 @@ async function enhance(scope, config, payload, requestSignal, lifetime, windowCa
 // The native bridge has no replace-draft effect: insert appends at the cursor.
 // Copy the result instead so a slow rewrite cannot overwrite edits or attachments.
 const DSH_GO_DEFERRED_MS = 60_000;
+// A prediction that took longer than this may have outlived a draft the user
+// started typing in the meantime; the bridge does not pass the live draft back
+// to a deferred result, so late results are copied instead of inserted.
+const DSH_GO_PREDICT_FRESH_MS = 5_000;
+// Protocol v1 caps one insert effect at 2,000 code points; a longer prediction
+// falls back to copy so it is not silently rejected by the bridge.
+const DSH_GO_INSERT_CHARS = 2000;
 const DSH_GO_COPY_CHARS = 8000;
 // The native toast is one line, and the bridge caps the WHOLE toast at 40 code
 // points — the prefix included. Budgeting the reason alone produced 52 (zh) and
@@ -1950,6 +2183,130 @@ function nativeRewrite(scope, config, draft, sessionId, locale, lifetime, window
 			const outcome = await enhance(scope, config, { draft, sessionId }, signal, lifetime, windowCache);
 			if (signal.aborted || lifetime.aborted) return;
 			return nativeRewriteEffects(outcome, draft, zh);
+		},
+	};
+}
+
+/** Turn one prediction outcome into native effects; never replace a non-empty draft. */
+function nativePredictEffects(outcome, zh) {
+	if (outcome?.ok !== true) {
+		if (outcome?.code === 'ABORTED') return undefined;
+		if (outcome?.code === 'TIMEOUT') {
+			return { toast: zh ? '预测超时，请稍后再试' : 'Prediction timed out; try again' };
+		}
+		if (outcome?.code === 'NO_MODEL') {
+			return { toast: zh ? '当前会话未选定模型，无法预测' : 'Pick a model for this chat first' };
+		}
+		return { toast: zh ? '预测失败，请稍后再试' : 'Prediction failed; try again' };
+	}
+	// Match the bridge's cleanBlock: keep tabs and blank lines, drop other
+	// control characters. Only use trim() to test emptiness, never to mutate
+	// the text handed to insert/copy.
+	const cleaned = typeof outcome.suggestion === 'string'
+		? outcome.suggestion.replace(/\r\n?/gu, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/gu, '')
+		: '';
+	const suggestion = cleaned.trim().length === 0 ? '' : cleaned;
+	if (suggestion.length === 0) {
+		switch (outcome.reason) {
+			case 'disabled':
+				return { toast: zh ? '请先在设置中开启输入预测' : 'Turn on predictions in Settings first' };
+			case 'context_disabled':
+				return { toast: zh ? '请先开启参考之前的对话' : 'Enable earlier messages to predict' };
+			case 'running':
+				return { toast: zh ? '回复生成中，稍后再试' : 'Reply in progress; try again' };
+			default:
+				return { toast: zh ? '暂时没有可用的预测' : 'No prediction available' };
+		}
+	}
+	const chars = [...suggestion].length;
+	if (chars <= DSH_GO_INSERT_CHARS) {
+		return {
+			insert: suggestion,
+			toast: zh ? '预测已生成，可继续修改' : 'Prediction ready; edit or send',
+		};
+	}
+	if (chars <= DSH_GO_COPY_CHARS) {
+		return {
+			copy: suggestion,
+			toast: zh ? '预测较长，已复制，请粘贴' : 'Long prediction copied; paste it',
+		};
+	}
+	return { toast: zh ? '预测过长，请缩短后重试' : 'Prediction too long; try again' };
+}
+
+/** Recompute the current turn key synchronously; an empty key means no usable turn. */
+function nativePredictionRoundKey(scope, sessionId, effective) {
+	const derived = readDerivedMessages(scope, sessionId);
+	const extracted = extractPredictionTurns(derived, {
+		maxTokens: effective.predictHistoryTokenBudget,
+		maxMessages: effective.predictHistoryMaxMessages,
+		maxMessageChars: effective.predictHistoryMessageChars,
+		estimateTokens,
+	});
+	return extracted.eligible ? extracted.roundKey : '';
+}
+
+/**
+ * Native DSH Go next-prompt prediction. The phone composer cannot host the Web
+ * ghost-text layer, so a native capsule tap runs the same host prediction
+ * pipeline and asks the app to insert the result at the caret (never sends).
+ */
+function nativePredict(scope, config, draft, sessionId, locale, lifetime, windowCache, predictCache) {
+	const zh = /^zh(?:[-_]|$)/i.test(locale ?? '');
+	const effective = liveConfig(scope, config);
+	if (effective.predictEnabled !== true) {
+		return { toast: zh ? '请先在设置中开启输入预测' : 'Turn on predictions in Settings first' };
+	}
+	if (effective.referenceContext === false) {
+		return { toast: zh ? '请先开启参考之前的对话' : 'Enable earlier messages to predict' };
+	}
+	if (typeof draft === 'string' && draft.trim().length > 0) {
+		return { toast: zh ? '先清空输入框再预测' : 'Clear the draft to predict' };
+	}
+	const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+	if (sid.length === 0) {
+		return { toast: zh ? '先打开一个已回复的对话' : 'Open a chat with a reply first' };
+	}
+	if (scope.get('sessions')?.get(sid)?.running === true) {
+		return { toast: zh ? '回复生成中，稍后再试' : 'Reply in progress; try again' };
+	}
+	const tappedAt = Date.now();
+	return {
+		pending: { label: zh ? '正在预测…' : 'Predicting…', timeoutMs: DSH_GO_DEFERRED_MS },
+		result: async (signal) => {
+			const outcome = await predictNextPrompt(
+				scope, config, { sessionId: sid }, signal, lifetime, windowCache, predictCache,
+			);
+			if (signal.aborted || lifetime.aborted) return undefined;
+			// The bridge only gives a deferred result its abort signal, not the
+			// live draft. Re-check everything the host can still observe before
+			// asking the app to insert anything.
+			const latest = liveConfig(scope, config);
+			if (latest.predictEnabled !== true) {
+				return { toast: zh ? '输入预测已关闭，未插入预测' : 'Predictions are off; not inserted' };
+			}
+			if (latest.referenceContext === false) {
+				return { toast: zh ? '参考之前的对话已关闭，未插入预测' : 'Earlier messages off; not inserted' };
+			}
+			if (scope.get('sessions')?.get(sid)?.running === true) {
+				return { toast: zh ? '回复生成中，预测未插入' : 'Reply in progress; not inserted' };
+			}
+			const effects = nativePredictEffects(outcome, zh);
+			if (effects?.insert === undefined) return effects;
+			const liveRoundKey = nativePredictionRoundKey(scope, sid, latest);
+			if (liveRoundKey === '' || liveRoundKey !== outcome.roundKey) {
+				return {
+					copy: effects.insert,
+					toast: zh ? '对话已更新，预测已复制，请粘贴' : 'Chat updated; prediction copied; paste',
+				};
+			}
+			if (Date.now() - tappedAt > DSH_GO_PREDICT_FRESH_MS) {
+				return {
+					copy: effects.insert,
+					toast: zh ? '预测已生成，已复制，请粘贴' : 'Prediction ready; copied; paste it',
+				};
+			}
+			return effects;
 		},
 	};
 }
@@ -2625,7 +2982,8 @@ function buildDshGoSettingsView(ctx, config, caps, llm = ctx.llm) {
 			placeholder: t('例如 Ctrl+J；留空表示不绑定', 'e.g. Ctrl+J; leave empty to unbind'),
 		}),
 		section(t('提示词预测', 'Prompt predictions')),
-		toggle('predictEnabled', t('显示输入预测', 'Show prompt predictions')),
+		toggle('predictEnabled', t('启用输入预测', 'Enable prompt predictions')),
+		hint(t('网页版在空输入框内以灰字显示；DSH Go 手机端清空输入框后点上方「预测」胶囊，结果会填入草稿而不发送。', 'Web shows ghost text in the empty composer; on DSH Go, clear the draft and tap Predict above the composer to insert a suggestion without sending.')),
 		toggle('predictUseCustomModel', t('用哪个模型预测', 'Which model predicts')),
 		{
 			type: 'select',
@@ -2796,8 +3154,14 @@ export function apply(ctx, rawConfig) {
 				nativeRewrite(scope, config, draft, sessionId, locale, lifetime.signal, windowCache)),
 			'dsh-prompt-rewriter: DSH Go composer action',
 		);
+		scope.effect(
+			() => scope.dshGo.on('predict-draft', ({ draft, sessionId }, { locale }) =>
+				nativePredict(scope, config, draft, sessionId, locale, lifetime.signal, windowCache, predictCache)),
+			'dsh-prompt-rewriter: DSH Go prediction action',
+		);
 		// The app renders this panel inside the plugin details page (Settings →
-		// Capabilities → Plugins → Prompt Enhance), not as a second composer capsule.
+		// Capabilities → Plugins → Prompt Enhance), not as a composer capsule;
+		// prediction has its own separate capsule above.
 		// Saving reuses buildSettingsPatch + settings.update, the browser route's path.
 		// A panel only exists on bridge protocol v1 apps that support panels.
 		if (typeof scope.dshGo.panel === 'function') {

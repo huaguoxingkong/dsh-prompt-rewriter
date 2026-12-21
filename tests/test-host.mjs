@@ -387,6 +387,223 @@ await test('DSH Go tells the user why the rewrite failed instead of only that it
 	assert.ok(en.toast.length > 'Rewrite failed; draft kept: '.length, 'the cause must survive into the toast');
 });
 
+const predictHistory = [
+	textMessage('user', '把测试补齐'),
+	textMessage('assistant', '已经补了三组回归测试。'),
+];
+
+await test('DSH Go prediction capsule stays silent without opt-in, context, empty draft or a finished session', async () => {
+	const llm = fakeLlm({ textParts: ['把改动提交并推送'] });
+	const { ctx, handlers } = makeNativeCtx({ llm, derived: predictHistory });
+	const tap = () => handlers.get('predict-draft');
+	plugin.apply(ctx, {});
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'zh-CN' }), { toast: '请先在设置中开启输入预测' });
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'en-US' }), { toast: 'Turn on predictions in Settings first' });
+	assert.deepEqual(tap()({ draft: '写个脚本', sessionId: 's1' }, { locale: 'zh' }), { toast: '请先在设置中开启输入预测' });
+	plugin.apply(ctx, { predictEnabled: true, referenceContext: false });
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'zh' }), { toast: '请先开启参考之前的对话' });
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'en' }), { toast: 'Enable earlier messages to predict' });
+	assert.deepEqual(tap()({ draft: '写个脚本', sessionId: 's1' }, { locale: 'zh' }), { toast: '请先开启参考之前的对话' });
+	plugin.apply(ctx, { predictEnabled: true });
+	assert.deepEqual(tap()({ draft: '写个脚本', sessionId: 's1' }, { locale: 'zh' }), { toast: '先清空输入框再预测' });
+	assert.deepEqual(tap()({ draft: 'write a script', sessionId: 's1' }, { locale: 'en' }), { toast: 'Clear the draft to predict' });
+	assert.deepEqual(tap()({ draft: '', sessionId: null }, { locale: 'zh' }), { toast: '先打开一个已回复的对话' });
+	assert.deepEqual(tap()({ draft: '', sessionId: null }, { locale: 'en' }), { toast: 'Open a chat with a reply first' });
+	ctx.sessions = { get: () => ({ id: 's1', running: true, deriveMessages: () => predictHistory }) };
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'zh' }), { toast: '回复生成中，稍后再试' });
+	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'en' }), { toast: 'Reply in progress; try again' });
+	assert.equal(llm.calls.length, 0, 'preconditions must not call the prediction model');
+});
+
+await test('DSH Go prediction capsule inserts the shared prediction into an empty draft and caches the turn', async () => {
+	const llm = fakeLlm({ textParts: ['把改动提交并推送'] });
+	const { ctx, handlers } = makeNativeCtx({
+		llm,
+		derived: predictHistory,
+		selection: { provider: 'p1', model: 'session-model' },
+	});
+	plugin.apply(ctx, { predictEnabled: true });
+	const tap = handlers.get('predict-draft');
+	const pending = tap({ draft: '', sessionId: 's1' }, { locale: 'zh-CN' });
+	assert.equal(pending.pending.label, '正在预测…');
+	assert.ok(pending.pending.timeoutMs <= 60_000);
+	assert.equal(llm.calls.length, 0, 'model waits for bridge acceptance');
+	const effects = await pending.result(new AbortController().signal);
+	assert.deepEqual(effects, { insert: '把改动提交并推送', toast: '预测已生成，可继续修改' });
+	assert.equal(onlyCall(llm).model, 'session-model');
+	assert.equal(onlyCall(llm).sessionId, 's1');
+	const second = await tap({ draft: '', sessionId: 's1' }, { locale: 'en-US' });
+	assert.equal(second.pending.label, 'Predicting…');
+	assert.deepEqual(await second.result(new AbortController().signal), {
+		insert: '把改动提交并推送',
+		toast: 'Prediction ready; edit or send',
+	});
+	assert.equal(llm.calls.length, 1, 'same completed turn reuses the cached prediction');
+});
+
+await test('DSH Go prediction re-checks switches, running state and round key before inserting', async () => {
+	const gated = (text) => {
+		const llm = fakeLlm({ textParts: [text] });
+		let release;
+		const gate = new Promise((resolve) => { release = resolve; });
+		const original = llm.prepareCall;
+		llm.prepareCall = async (cfg, signal) => {
+			const prepared = await original(cfg, signal);
+			const stream = prepared.stream;
+			return {
+				...prepared,
+				stream: async function* (options) {
+					await gate;
+					yield* stream.call(this, options);
+				},
+			};
+		};
+		return { llm, release: () => release() };
+	};
+
+	// Switch off while the deferred prediction is in flight.
+	{
+		const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ textParts: ['把改动提交并推送'] }), derived: predictHistory });
+		const live = { predictEnabled: true, referenceContext: true };
+		ctx.fiber = { entry: { options: { id: 'dsh-prompt-rewriter', config: live } } };
+		plugin.apply(ctx, { predictEnabled: true });
+		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' });
+		live.predictEnabled = false;
+		const off = await pending.result(new AbortController().signal);
+		assert.deepEqual(off, { toast: '输入预测已关闭，未插入预测' });
+		assert.equal(off.insert, undefined);
+	}
+	{
+		const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ textParts: ['把改动提交并推送'] }), derived: predictHistory });
+		const live = { predictEnabled: true, referenceContext: true };
+		ctx.fiber = { entry: { options: { id: 'dsh-prompt-rewriter', config: live } } };
+		plugin.apply(ctx, { predictEnabled: true });
+		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'en' });
+		live.referenceContext = false;
+		const contextOff = await pending.result(new AbortController().signal);
+		assert.deepEqual(contextOff, { toast: 'Earlier messages off; not inserted' });
+	}
+
+	// The assistant starts a new turn while the model call is in flight.
+	{
+		const { llm, release } = gated('把改动提交并推送');
+		const { ctx, handlers } = makeNativeCtx({ llm, derived: predictHistory });
+		plugin.apply(ctx, { predictEnabled: true });
+		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' });
+		const work = pending.result(new AbortController().signal);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		ctx.sessions = { get: () => ({ id: 's1', running: true, deriveMessages: () => predictHistory }) };
+		release();
+		const running = await work;
+		assert.deepEqual(running, { toast: '回复生成中，预测未插入' });
+	}
+
+	// The conversation moves to a new completed turn while the model call is in flight.
+	{
+		const { llm, release } = gated('把改动提交并推送');
+		const { ctx, handlers } = makeNativeCtx({ llm, derived: predictHistory });
+		plugin.apply(ctx, { predictEnabled: true });
+		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' });
+		const work = pending.result(new AbortController().signal);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const nextHistory = [
+			...predictHistory,
+			textMessage('user', '再补一组边界测试'),
+			textMessage('assistant', '边界测试已补齐。'),
+		];
+		ctx.sessions = { get: () => ({ id: 's1', deriveMessages: () => nextHistory }) };
+		release();
+		const stale = await work;
+		assert.equal(stale.insert, undefined, 'a stale prediction must never insert');
+		assert.equal(stale.copy, '把改动提交并推送');
+		assert.equal(stale.toast, '对话已更新，预测已复制，请粘贴');
+	}
+});
+
+await test('DSH Go prediction copies a late result instead of inserting into a draft that may have changed', async () => {
+	const originalNow = Date.now;
+	let clock = 1_000_000;
+	Date.now = () => clock;
+	try {
+		const { ctx, handlers } = makeNativeCtx({
+			llm: fakeLlm({ textParts: ['把改动提交并推送'] }),
+			derived: predictHistory,
+		});
+		plugin.apply(ctx, { predictEnabled: true });
+		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'en' });
+		clock += 5_001;
+		const effects = await pending.result(new AbortController().signal);
+		assert.deepEqual(effects, {
+			copy: '把改动提交并推送',
+			toast: 'Prediction ready; copied; paste it',
+		});
+	} finally {
+		Date.now = originalNow;
+	}
+});
+
+await test('DSH Go prediction preserves tabs and blank lines like the bridge cleanBlock', async () => {
+	const text = '第一段\n\n\t第二段\t列二';
+	const { ctx, handlers } = makeNativeCtx({
+		llm: fakeLlm({ textParts: [text] }),
+		derived: predictHistory,
+	});
+	plugin.apply(ctx, { predictEnabled: true });
+	const effects = await handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' })
+		.result(new AbortController().signal);
+	assert.deepEqual(effects, { insert: text, toast: '预测已生成，可继续修改' });
+});
+
+await test('DSH Go prediction falls back to copy above the 2000-code-point insert cap', async () => {
+	const long = '测'.repeat(2001);
+	const { ctx, handlers } = makeNativeCtx({
+		llm: fakeLlm({ textParts: [long] }),
+		derived: predictHistory,
+	});
+	plugin.apply(ctx, { predictEnabled: true, predictMaxChars: 4000 });
+	const effects = await handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' })
+		.result(new AbortController().signal);
+	assert.equal(effects.insert, undefined);
+	assert.equal(effects.copy, long);
+	assert.equal(effects.toast, '预测较长，已复制，请粘贴');
+
+	const exact = '测'.repeat(2000);
+	const secondRun = makeNativeCtx({
+		llm: fakeLlm({ textParts: [exact] }),
+		derived: predictHistory,
+	});
+	plugin.apply(secondRun.ctx, { predictEnabled: true, predictMaxChars: 4000 });
+	const inserted = await secondRun.handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'en' })
+		.result(new AbortController().signal);
+	assert.equal(inserted.insert, exact);
+	assert.equal(inserted.copy, undefined);
+});
+
+await test('DSH Go prediction maps missing model and assistant-voice stream guards to a toast', async () => {
+	const noModel = makeNativeCtx({
+		llm: fakeLlm({ textParts: ['把改动提交并推送'] }),
+		derived: predictHistory,
+		selection: null,
+		defaultSelection: null,
+	});
+	plugin.apply(noModel.ctx, { predictEnabled: true });
+	assert.deepEqual(
+		await noModel.handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' })
+			.result(new AbortController().signal),
+		{ toast: '当前会话未选定模型，无法预测' },
+	);
+	const voice = makeNativeCtx({
+		llm: fakeLlm({ textParts: ['好的，我来帮你处理。'] }),
+		derived: predictHistory,
+	});
+	plugin.apply(voice.ctx, { predictEnabled: true });
+	assert.deepEqual(
+		await voice.handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' })
+			.result(new AbortController().signal),
+		{ toast: '暂时没有可用的预测' },
+	);
+});
+
 await test('DSH Go bounds the WHOLE toast to 40 characters, in both locales', async () => {
 	// The bridge caps the whole toast at 40 code points, prefix included, so a
 	// "reason may be 40" budget produced 52 (zh) and 68 (en) and the tail was cut
@@ -2548,14 +2765,28 @@ await test('predict route defaults to off, respects referenceContext, and skips 
 
 	// Even when predictEnabled is on, referenceContext: false must hard-block history reads and LLM calls.
 	const { ctx: noCtxCtx, routes: noCtxRoutes } = makeCtx({ llm });
+	let sessionGets = 0;
+	let headerReads = 0;
+	let toolHistoryReads = 0;
 	noCtxCtx.sessions = {
-		get: () => ({ id: 's1', deriveMessages: () => { derivedReads += 1; return [textMessage('user', 'secret'), textMessage('assistant', 'noted')]; } }),
+		get: () => {
+			sessionGets += 1;
+			return {
+				id: 's1',
+				deriveMessages: () => { derivedReads += 1; return [textMessage('user', 'secret'), textMessage('assistant', 'noted')]; },
+				requestHeader: () => { headerReads += 1; return { config: { provider: 'p1', model: 'm1' } }; },
+				toolHistory: () => { toolHistoryReads += 1; return { active: [], additions: [] }; },
+			};
+		},
 	};
 	plugin.apply(noCtxCtx, { predictEnabled: true, referenceContext: false });
 	const contextBlocked = await callRoute(predictRoute(noCtxRoutes), { sessionId: 's1' });
 	assert.equal(contextBlocked.json.ok, true);
 	assert.equal(contextBlocked.json.suggestion, null);
 	assert.equal(contextBlocked.json.reason, 'context_disabled');
+	assert.equal(sessionGets, 0, 'referenceContext=false must not look up the session');
+	assert.equal(headerReads, 0, 'referenceContext=false must not read requestHeader');
+	assert.equal(toolHistoryReads, 0, 'referenceContext=false must not read toolHistory');
 	assert.equal(derivedReads, 0, 'referenceContext=false must prevent reading session messages');
 	assert.equal(llm.calls.length, 0);
 
@@ -2675,6 +2906,282 @@ await test('predict route returns suggestion null on SKIP and retries without re
 	assert.equal(recovered.json.suggestion, '把改动整理成提交说明');
 	assert.equal(calls.length, 1);
 	assert.equal(calls[0].reasoningEffort, undefined);
+});
+
+await test('predict route uses Codex Fork-Prefix Mode when session requestHeader matches route and reports cacheReadTokens', async () => {
+	const parentTools = [{ name: 'bash', description: 'Run shell', parameters: { type: 'object' } }];
+	const parentToolHistory = { active: parentTools, additions: [] };
+	const parentMessages = [
+		{ role: 'system', content: [{ type: 'text', text: 'You are DSH coding agent.' }] },
+		textMessage('user', '修一下 auth.ts 超时问题'),
+		{ role: 'assistant', content: [{ type: 'tool-call', id: 'tc1', name: 'edit_file', arguments: { path: 'src/auth.ts' } }] },
+		{ role: 'tool', toolCallId: 'tc1', content: [{ type: 'text', text: 'Edited src/auth.ts' }] },
+		textMessage('assistant', '已修复 src/auth.ts 的超时逻辑，还没跑测试。'),
+	];
+	const streamCalls = [];
+	const forkLlm = {
+		listProviders: () => [{ id: 'p1', name: 'P1' }],
+		resolveModelInfo: async () => ({ context: { contextWindow: 128000 }, limits: { maxOutputTokens: 4096 } }),
+		prepareCall: async (cfg) => ({
+			config: { ...cfg },
+			stream: async function* (opts) {
+				streamCalls.push(opts);
+				yield { type: 'text-delta', text: '跑一下 auth 相关测试' };
+				yield { type: 'usage', usage: { inputTokens: 4200, cacheReadTokens: 3980, outputTokens: 12 } };
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			},
+		}),
+	};
+	const { ctx, routes } = makeCtx({ llm: forkLlm, derived: parentMessages, selection: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } });
+	ctx.sessions = {
+		get: () => ({
+			id: 's1',
+			deriveMessages: () => parentMessages,
+			requestHeader: () => ({ config: { provider: 'p1', model: 'm1', reasoningEffort: 'high' }, tools: parentTools }),
+			toolHistory: () => parentToolHistory,
+		}),
+	};
+	plugin.apply(ctx, { predictEnabled: true });
+
+	const res = await callRoute(predictRoute(routes), { sessionId: 's1' });
+	assert.equal(res.json.ok, true);
+	assert.equal(res.json.mode, 'fork-prefix');
+	assert.equal(res.json.suggestion, '跑一下 auth 相关测试');
+	assert.equal(res.json.usage.cacheReadTokens, 3980);
+	assert.equal(streamCalls.length, 1);
+	assert.equal(streamCalls[0].system, undefined, 'must not override parent system prompt in fork-prefix mode');
+	assert.deepEqual(streamCalls[0].tools, parentTools, 'must preserve parent tools for prefix reuse');
+	assert.equal(streamCalls[0].toolHistory, parentToolHistory);
+	assert.equal(streamCalls[0].sessionId, 's1');
+	assert.equal(streamCalls[0].messages.length, parentMessages.length + 1);
+	for (let i = 0; i < parentMessages.length; i += 1) {
+		assert.equal(streamCalls[0].messages[i], parentMessages[i]);
+	}
+	assert.match(streamCalls[0].messages.at(-1).content[0].text, /<composer_prediction_mode>/u);
+});
+
+await test('pinned prediction model equal to the session model stays in Standalone Mode and is cached separately', async () => {
+	const parentMessages = [
+		{ role: 'system', content: [{ type: 'text', text: 'Agent system' }] },
+		textMessage('user', '修一下空指针'),
+		textMessage('assistant', '已修完 parser.ts。'),
+	];
+	const calls = [];
+	const llm = {
+		listProviders: () => [{ id: 'p1', name: 'P1' }],
+		resolveModelInfo: async () => ({}),
+		prepareCall: async (cfg) => ({
+			config: { ...cfg },
+			stream: async function* (opts) {
+				calls.push(opts);
+				yield { type: 'text-delta', text: '跑一下测试' };
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			},
+		}),
+	};
+	const { ctx, routes } = makeCtx({ llm, derived: parentMessages, selection: { provider: 'p1', model: 'm1' } });
+	ctx.sessions = {
+		get: () => ({
+			id: 's1',
+			deriveMessages: () => parentMessages,
+			requestHeader: () => ({ config: { provider: 'p1', model: 'm1' }, tools: [{ name: 'bash', description: 'sh', parameters: {} }] }),
+			toolHistory: () => ({ active: [], additions: [] }),
+		}),
+	};
+	const live = {};
+	ctx.fiber = { entry: { options: { id: 'dsh-prompt-rewriter', config: live } } };
+	plugin.apply(ctx, { predictEnabled: true });
+
+	const follow = await callRoute(predictRoute(routes), { sessionId: 's1' });
+	assert.equal(follow.json.ok, true);
+	assert.equal(follow.json.mode, 'fork-prefix');
+	assert.equal(calls.length, 1);
+
+	live.predictUseCustomModel = true;
+	live.predictProvider = 'p1';
+	live.predictModel = 'm1';
+	const pinned = await callRoute(predictRoute(routes), { sessionId: 's1' });
+	assert.equal(pinned.json.ok, true);
+	assert.equal(pinned.json.cached, false, 'switching to a pinned model must not reuse the fork-mode cache entry');
+	assert.equal(pinned.json.mode, 'standalone');
+	assert.equal(pinned.json.suggestion, '跑一下测试');
+	assert.deepEqual(pinned.json.model, { provider: 'p1', model: 'm1' });
+	assert.equal(calls.length, 2);
+	assert.equal(calls[1].tools, undefined);
+	assert.equal(calls[1].toolHistory, undefined);
+	assert.equal(calls[1].messages.length, 1);
+	assert.match(calls[1].messages[0].content[0].text, /<conversation_history>/u);
+});
+
+await test('prediction calls follow the adapter sessionId convention (passed to others, omitted for DeepSeek)', async () => {
+	const parentMessages = [
+		textMessage('user', '修一下空指针'),
+		textMessage('assistant', '已修完 parser.ts。'),
+	];
+	const runFork = async (provider) => {
+		const calls = [];
+		const llm = {
+			listProviders: () => [{ id: provider, name: provider }],
+			resolveModelInfo: async () => ({}),
+			prepareCall: async (cfg) => ({
+				config: { ...cfg },
+				stream: async function* (opts) {
+					calls.push(opts);
+					yield { type: 'text-delta', text: '跑一下测试' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			}),
+		};
+		const { ctx, routes } = makeCtx({ llm, derived: parentMessages, selection: { provider, model: 'm1' } });
+		ctx.sessions = {
+			get: () => ({
+				id: 's1',
+				deriveMessages: () => parentMessages,
+				requestHeader: () => ({ config: { provider, model: 'm1' } }),
+			}),
+		};
+		plugin.apply(ctx, { predictEnabled: true });
+		const res = await callRoute(predictRoute(routes), { sessionId: 's1' });
+		assert.equal(res.json.ok, true);
+		assert.equal(res.json.mode, 'fork-prefix');
+		assert.equal(calls.length, 1);
+		return calls[0];
+	};
+	assert.equal((await runFork('p1')).sessionId, 's1');
+	assert.equal((await runFork('deepseek')).sessionId, undefined);
+});
+
+await test('Fork-Prefix Mode intercepts real tool-call stream shapes and finish kind, falling back to Standalone Mode', async () => {
+	const parentMessages = [
+		{ role: 'system', content: [{ type: 'text', text: 'Agent system' }] },
+		textMessage('user', '修一下空指针'),
+		textMessage('assistant', '已修完 parser.ts。'),
+	];
+	const scenarios = [
+		['block-start', () => {
+			let leaked = false;
+			return {
+				get leaked() { return leaked; },
+				stream: async function* () {
+					yield { type: 'block-start', index: 1, blockType: 'tool-call' };
+					leaked = true;
+					yield { type: 'text-delta', index: 0, text: 'LEAKED' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			};
+		}],
+		['tool-call-delta', () => {
+			let leaked = false;
+			return {
+				get leaked() { return leaked; },
+				stream: async function* () {
+					yield { type: 'block-start', index: 0, blockType: 'text' };
+					yield { type: 'text-delta', index: 0, text: '我先' };
+					yield { type: 'tool-call-delta', index: 1, id: 'tc1', name: 'bash', argumentsDelta: '{"command":"npm test"}' };
+					leaked = true;
+					yield { type: 'text-delta', index: 0, text: 'LEAKED' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			};
+		}],
+		['block-end', () => {
+			let leaked = false;
+			return {
+				get leaked() { return leaked; },
+				stream: async function* () {
+					yield { type: 'block-end', index: 1, block: { type: 'tool-call', id: 'tc1', name: 'bash', arguments: {} } };
+					leaked = true;
+					yield { type: 'text-delta', index: 0, text: 'LEAKED' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			};
+		}],
+		['finish-tool-calls', () => {
+			let leaked = false;
+			return {
+				get leaked() { return leaked; },
+				stream: async function* () {
+					yield { type: 'text-delta', index: 0, text: '跑一下' };
+					yield { type: 'finish', reason: { kind: 'tool-calls' } };
+				},
+			};
+		}],
+	];
+	for (const [label, makeScenario] of scenarios) {
+		const scenario = makeScenario();
+		let step = 0;
+		const llm = {
+			listProviders: () => [{ id: 'p1', name: 'P1' }],
+			resolveModelInfo: async () => ({}),
+			prepareCall: async (cfg) => ({
+				config: { ...cfg },
+				stream: async function* () {
+					step += 1;
+					if (step === 1) {
+						yield* scenario.stream();
+						return;
+					}
+					yield { type: 'text-delta', text: '跑一下单测确认没回归' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			}),
+		};
+		const { ctx, routes } = makeCtx({ llm, derived: parentMessages, selection: { provider: 'p1', model: 'm1' } });
+		ctx.sessions = {
+			get: () => ({
+				id: 's1',
+				deriveMessages: () => parentMessages,
+				requestHeader: () => ({ config: { provider: 'p1', model: 'm1' }, tools: [{ name: 'bash', description: 'sh', parameters: {} }] }),
+			}),
+		};
+		plugin.apply(ctx, { predictEnabled: true });
+		const res = await callRoute(predictRoute(routes), { sessionId: 's1' });
+		assert.equal(res.json.ok, true, label);
+		assert.equal(res.json.mode, 'standalone', label);
+		assert.equal(res.json.suggestion, '跑一下单测确认没回归', label);
+		assert.equal(step, 2, `${label}: tool-call fork request + standalone fallback`);
+		assert.equal(scenario.leaked, false, `${label}: stream must stop at the first tool-call chunk`);
+	}
+});
+
+await test('Fork-Prefix Mode falls back to Standalone Mode on assistant-voice bleed', async () => {
+	const parentMessages = [
+		{ role: 'system', content: [{ type: 'text', text: 'Agent system' }] },
+		textMessage('user', '修一下空指针'),
+		textMessage('assistant', '已修完 parser.ts。'),
+	];
+
+	let voiceStep = 0;
+	const voiceLlm = {
+		listProviders: () => [{ id: 'p1', name: 'P1' }],
+		resolveModelInfo: async () => ({}),
+		prepareCall: async (cfg) => ({
+			config: { ...cfg },
+			stream: async function* () {
+				voiceStep += 1;
+				if (voiceStep === 1) {
+					yield { type: 'text-delta', text: '好的，我来帮你跑一下测试。' };
+				} else {
+					yield { type: 'text-delta', text: '顺便看下 git diff' };
+				}
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			},
+		}),
+	};
+	const { ctx: c2, routes: r2 } = makeCtx({ llm: voiceLlm, derived: parentMessages, selection: { provider: 'p1', model: 'm1' } });
+	c2.sessions = {
+		get: () => ({
+			id: 's1',
+			deriveMessages: () => parentMessages,
+			requestHeader: () => ({ config: { provider: 'p1', model: 'm1' } }),
+		}),
+	};
+	plugin.apply(c2, { predictEnabled: true });
+	const res2 = await callRoute(predictRoute(r2), { sessionId: 's1' });
+	assert.equal(res2.json.ok, true);
+	assert.equal(res2.json.mode, 'standalone');
+	assert.equal(res2.json.suggestion, '顺便看下 git diff');
+	assert.equal(voiceStep, 2);
 });
 
 await test('settings POST persists and validates prediction preferences', async () => {
@@ -2820,14 +3327,19 @@ function panelFormFromData(data) {
 	return values;
 }
 
-await test('DSH Go manifest exposes the plugin-details settings panel without a second composer action', async () => {
+await test('DSH Go manifest exposes the settings panel and two composer actions, with no composer strip', async () => {
 	const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
 	const { dshGo } = manifest;
 	assert.equal(dshGo.v, 1);
 	assert.deepEqual(dshGo.wants, ['draft']);
 	const actions = dshGo.contributes['composer.actions'];
-	assert.equal(actions.length, 1, 'only the existing rewrite capsule');
+	assert.equal(actions.length, 2, 'rewrite + native prediction capsules');
 	assert.equal(actions[0].id, 'rewrite-draft');
+	assert.equal(actions[1].id, 'predict-draft');
+	assert.equal(actions[1].effect, undefined, 'the prediction capsule invokes the host handler');
+	assert.deepEqual(actions[1].label, { zh: '预测', en: 'Predict' });
+	assert.ok([...actions[1].label.zh].length <= 10 && [...actions[1].label.en].length <= 10, 'capsule label <= 10 runes');
+	assert.equal(actions[1].icon, 'lightbulb');
 	assert.equal(dshGo.contributes['composer.strip'], undefined, 'no composer strip');
 	const panels = dshGo.contributes.panels;
 	assert.ok(Array.isArray(panels) && panels.length === 1, 'exactly one settings panel');
