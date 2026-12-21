@@ -58,7 +58,7 @@ Requires DeepSeek Harness (desktop or Web) and `node >= 22`. The settings live u
 
 **Other ways to install**
 
-- DSH Go App: open the plugin market, search for “Prompt Enhance”, and install 1.12.0 — no terminal needed.
+- DSH Go App: open the plugin market, search for “Prompt Enhance”, and install 1.13.0 — no terminal needed.
 - From source: `dsh plugin --profile web add github:huaguoxingkong/dsh-prompt-rewriter`. It runs the build step and may ask for permission the first time.
 - From a Release zip: download it from [Releases](https://github.com/huaguoxingkong/dsh-prompt-rewriter/releases), unzip, then `npm install && dsh plugin --profile web add .`.
 
@@ -66,7 +66,7 @@ Requires DeepSeek Harness (desktop or Web) and `node >= 22`. The settings live u
 
 ## DSH Go
 
-In the **DSH Go App plugin market**, search for “Prompt Enhance” and install 1.12.0 ([official market entry](https://github.com/ccch1mneyyy/dsh-go-market/blob/main/plugins/dsh-prompt-rewriter.json)) — no terminal needed.
+In the **DSH Go App plugin market**, search for “Prompt Enhance” and install 1.13.0 ([official market entry](https://github.com/ccch1mneyyy/dsh-go-market/blob/main/plugins/dsh-prompt-rewriter.json)) — no terminal needed.
 
 You can also install manually on a **DSH Go engine with the native plugin bridge**, such as the app's on-device engine. In the app's terminal, from the extracted or checked-out plugin directory, run:
 

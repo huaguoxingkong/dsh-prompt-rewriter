@@ -60,7 +60,7 @@ dsh plugin --profile desktop add dsh-prompt-rewriter
 
 **其他安装方式**
 
-- DSH Go App：打开插件市场，搜索「提示词增强」，安装 1.12.0，无需终端。
+- DSH Go App：打开插件市场，搜索「提示词增强」，安装 1.13.0，无需终端。
 - 从源码：`dsh plugin --profile web add github:huaguoxingkong/dsh-prompt-rewriter`。会跑构建步骤，首次可能要求授权。
 - 从 Release zip：到 [Releases](https://github.com/huaguoxingkong/dsh-prompt-rewriter/releases) 下载 zip，解压后 `npm install && dsh plugin --profile web add .`。
 
@@ -68,7 +68,7 @@ dsh plugin --profile desktop add dsh-prompt-rewriter
 
 ## DSH Go
 
-在 **DSH Go App 的插件市场**搜索「提示词增强」，安装 1.12.0（[官方市场条目](https://github.com/ccch1mneyyy/dsh-go-market/blob/main/plugins/dsh-prompt-rewriter.json)），无需终端。
+在 **DSH Go App 的插件市场**搜索「提示词增强」，安装 1.13.0（[官方市场条目](https://github.com/ccch1mneyyy/dsh-go-market/blob/main/plugins/dsh-prompt-rewriter.json)），无需终端。
 
 也可以手动安装到**带原生插件桥接的 DSH Go 引擎**（如 App 的本机引擎）：进入 App 的终端，从已经解压或检出的插件目录运行：
 

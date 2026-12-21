@@ -5,7 +5,7 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
-## [Unreleased]
+## [1.14.0] - 2026-12-21
 
 **中文**
 
@@ -479,7 +479,9 @@ English
 
 ## 链接
 
-[Unreleased]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.13.0...v1.14.0
+[1.13.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/huaguoxingkong/dsh-prompt-rewriter/compare/v1.10.3...v1.11.0
