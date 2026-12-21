@@ -2104,6 +2104,10 @@ async function enhance(scope, config, payload, requestSignal, lifetime, windowCa
 // The native bridge has no replace-draft effect: insert appends at the cursor.
 // Copy the result instead so a slow rewrite cannot overwrite edits or attachments.
 const DSH_GO_DEFERRED_MS = 60_000;
+// A prediction that took longer than this may have outlived a draft the user
+// started typing in the meantime; the bridge does not pass the live draft back
+// to a deferred result, so late results are copied instead of inserted.
+const DSH_GO_PREDICT_FRESH_MS = 5_000;
 // Protocol v1 caps one insert effect at 2,000 code points; a longer prediction
 // falls back to copy so it is not silently rejected by the bridge.
 const DSH_GO_INSERT_CHARS = 2000;
@@ -2195,9 +2199,13 @@ function nativePredictEffects(outcome, zh) {
 		}
 		return { toast: zh ? '预测失败，请稍后再试' : 'Prediction failed; try again' };
 	}
-	const suggestion = typeof outcome.suggestion === 'string'
-		? outcome.suggestion.replace(/\r\n?/gu, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/gu, '').trim()
+	// Match the bridge's cleanBlock: keep tabs and blank lines, drop other
+	// control characters. Only use trim() to test emptiness, never to mutate
+	// the text handed to insert/copy.
+	const cleaned = typeof outcome.suggestion === 'string'
+		? outcome.suggestion.replace(/\r\n?/gu, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/gu, '')
 		: '';
+	const suggestion = cleaned.trim().length === 0 ? '' : cleaned;
 	if (suggestion.length === 0) {
 		switch (outcome.reason) {
 			case 'disabled':
@@ -2214,7 +2222,7 @@ function nativePredictEffects(outcome, zh) {
 	if (chars <= DSH_GO_INSERT_CHARS) {
 		return {
 			insert: suggestion,
-			toast: zh ? '已填入预测，可继续修改' : 'Prediction inserted; edit or send',
+			toast: zh ? '预测已生成，可继续修改' : 'Prediction ready; edit or send',
 		};
 	}
 	if (chars <= DSH_GO_COPY_CHARS) {
@@ -2226,6 +2234,18 @@ function nativePredictEffects(outcome, zh) {
 	return { toast: zh ? '预测过长，请缩短后重试' : 'Prediction too long; try again' };
 }
 
+/** Recompute the current turn key synchronously; an empty key means no usable turn. */
+function nativePredictionRoundKey(scope, sessionId, effective) {
+	const derived = readDerivedMessages(scope, sessionId);
+	const extracted = extractPredictionTurns(derived, {
+		maxTokens: effective.predictHistoryTokenBudget,
+		maxMessages: effective.predictHistoryMaxMessages,
+		maxMessageChars: effective.predictHistoryMessageChars,
+		estimateTokens,
+	});
+	return extracted.eligible ? extracted.roundKey : '';
+}
+
 /**
  * Native DSH Go next-prompt prediction. The phone composer cannot host the Web
  * ghost-text layer, so a native capsule tap runs the same host prediction
@@ -2233,13 +2253,6 @@ function nativePredictEffects(outcome, zh) {
  */
 function nativePredict(scope, config, draft, sessionId, locale, lifetime, windowCache, predictCache) {
 	const zh = /^zh(?:[-_]|$)/i.test(locale ?? '');
-	if (typeof draft === 'string' && draft.trim().length > 0) {
-		return { toast: zh ? '先清空输入框再预测' : 'Clear the draft to predict' };
-	}
-	const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
-	if (sid.length === 0) {
-		return { toast: zh ? '先打开一个已回复的对话' : 'Open a chat with a reply first' };
-	}
 	const effective = liveConfig(scope, config);
 	if (effective.predictEnabled !== true) {
 		return { toast: zh ? '请先在设置中开启输入预测' : 'Turn on predictions in Settings first' };
@@ -2247,9 +2260,17 @@ function nativePredict(scope, config, draft, sessionId, locale, lifetime, window
 	if (effective.referenceContext === false) {
 		return { toast: zh ? '请先开启参考之前的对话' : 'Enable earlier messages to predict' };
 	}
+	if (typeof draft === 'string' && draft.trim().length > 0) {
+		return { toast: zh ? '先清空输入框再预测' : 'Clear the draft to predict' };
+	}
+	const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+	if (sid.length === 0) {
+		return { toast: zh ? '先打开一个已回复的对话' : 'Open a chat with a reply first' };
+	}
 	if (scope.get('sessions')?.get(sid)?.running === true) {
 		return { toast: zh ? '回复生成中，稍后再试' : 'Reply in progress; try again' };
 	}
+	const tappedAt = Date.now();
 	return {
 		pending: { label: zh ? '正在预测…' : 'Predicting…', timeoutMs: DSH_GO_DEFERRED_MS },
 		result: async (signal) => {
@@ -2257,7 +2278,35 @@ function nativePredict(scope, config, draft, sessionId, locale, lifetime, window
 				scope, config, { sessionId: sid }, signal, lifetime, windowCache, predictCache,
 			);
 			if (signal.aborted || lifetime.aborted) return undefined;
-			return nativePredictEffects(outcome, zh);
+			// The bridge only gives a deferred result its abort signal, not the
+			// live draft. Re-check everything the host can still observe before
+			// asking the app to insert anything.
+			const latest = liveConfig(scope, config);
+			if (latest.predictEnabled !== true) {
+				return { toast: zh ? '输入预测已关闭，未插入预测' : 'Predictions are off; not inserted' };
+			}
+			if (latest.referenceContext === false) {
+				return { toast: zh ? '参考之前的对话已关闭，未插入预测' : 'Earlier messages off; not inserted' };
+			}
+			if (scope.get('sessions')?.get(sid)?.running === true) {
+				return { toast: zh ? '回复生成中，预测未插入' : 'Reply in progress; not inserted' };
+			}
+			const effects = nativePredictEffects(outcome, zh);
+			if (effects?.insert === undefined) return effects;
+			const liveRoundKey = nativePredictionRoundKey(scope, sid, latest);
+			if (liveRoundKey === '' || liveRoundKey !== outcome.roundKey) {
+				return {
+					copy: effects.insert,
+					toast: zh ? '对话已更新，预测已复制，请粘贴' : 'Chat updated; prediction copied; paste',
+				};
+			}
+			if (Date.now() - tappedAt > DSH_GO_PREDICT_FRESH_MS) {
+				return {
+					copy: effects.insert,
+					toast: zh ? '预测已生成，已复制，请粘贴' : 'Prediction ready; copied; paste it',
+				};
+			}
+			return effects;
 		},
 	};
 }

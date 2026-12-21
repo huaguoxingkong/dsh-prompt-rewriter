@@ -399,9 +399,11 @@ await test('DSH Go prediction capsule stays silent without opt-in, context, empt
 	plugin.apply(ctx, {});
 	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'zh-CN' }), { toast: '请先在设置中开启输入预测' });
 	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'en-US' }), { toast: 'Turn on predictions in Settings first' });
+	assert.deepEqual(tap()({ draft: '写个脚本', sessionId: 's1' }, { locale: 'zh' }), { toast: '请先在设置中开启输入预测' });
 	plugin.apply(ctx, { predictEnabled: true, referenceContext: false });
 	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'zh' }), { toast: '请先开启参考之前的对话' });
 	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'en' }), { toast: 'Enable earlier messages to predict' });
+	assert.deepEqual(tap()({ draft: '写个脚本', sessionId: 's1' }, { locale: 'zh' }), { toast: '请先开启参考之前的对话' });
 	plugin.apply(ctx, { predictEnabled: true });
 	assert.deepEqual(tap()({ draft: '写个脚本', sessionId: 's1' }, { locale: 'zh' }), { toast: '先清空输入框再预测' });
 	assert.deepEqual(tap()({ draft: 'write a script', sessionId: 's1' }, { locale: 'en' }), { toast: 'Clear the draft to predict' });
@@ -427,16 +429,129 @@ await test('DSH Go prediction capsule inserts the shared prediction into an empt
 	assert.ok(pending.pending.timeoutMs <= 60_000);
 	assert.equal(llm.calls.length, 0, 'model waits for bridge acceptance');
 	const effects = await pending.result(new AbortController().signal);
-	assert.deepEqual(effects, { insert: '把改动提交并推送', toast: '已填入预测，可继续修改' });
+	assert.deepEqual(effects, { insert: '把改动提交并推送', toast: '预测已生成，可继续修改' });
 	assert.equal(onlyCall(llm).model, 'session-model');
 	assert.equal(onlyCall(llm).sessionId, 's1');
 	const second = await tap({ draft: '', sessionId: 's1' }, { locale: 'en-US' });
 	assert.equal(second.pending.label, 'Predicting…');
 	assert.deepEqual(await second.result(new AbortController().signal), {
 		insert: '把改动提交并推送',
-		toast: 'Prediction inserted; edit or send',
+		toast: 'Prediction ready; edit or send',
 	});
 	assert.equal(llm.calls.length, 1, 'same completed turn reuses the cached prediction');
+});
+
+await test('DSH Go prediction re-checks switches, running state and round key before inserting', async () => {
+	const gated = (text) => {
+		const llm = fakeLlm({ textParts: [text] });
+		let release;
+		const gate = new Promise((resolve) => { release = resolve; });
+		const original = llm.prepareCall;
+		llm.prepareCall = async (cfg, signal) => {
+			const prepared = await original(cfg, signal);
+			const stream = prepared.stream;
+			return {
+				...prepared,
+				stream: async function* (options) {
+					await gate;
+					yield* stream.call(this, options);
+				},
+			};
+		};
+		return { llm, release: () => release() };
+	};
+
+	// Switch off while the deferred prediction is in flight.
+	{
+		const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ textParts: ['把改动提交并推送'] }), derived: predictHistory });
+		const live = { predictEnabled: true, referenceContext: true };
+		ctx.fiber = { entry: { options: { id: 'dsh-prompt-rewriter', config: live } } };
+		plugin.apply(ctx, { predictEnabled: true });
+		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' });
+		live.predictEnabled = false;
+		const off = await pending.result(new AbortController().signal);
+		assert.deepEqual(off, { toast: '输入预测已关闭，未插入预测' });
+		assert.equal(off.insert, undefined);
+	}
+	{
+		const { ctx, handlers } = makeNativeCtx({ llm: fakeLlm({ textParts: ['把改动提交并推送'] }), derived: predictHistory });
+		const live = { predictEnabled: true, referenceContext: true };
+		ctx.fiber = { entry: { options: { id: 'dsh-prompt-rewriter', config: live } } };
+		plugin.apply(ctx, { predictEnabled: true });
+		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'en' });
+		live.referenceContext = false;
+		const contextOff = await pending.result(new AbortController().signal);
+		assert.deepEqual(contextOff, { toast: 'Earlier messages off; not inserted' });
+	}
+
+	// The assistant starts a new turn while the model call is in flight.
+	{
+		const { llm, release } = gated('把改动提交并推送');
+		const { ctx, handlers } = makeNativeCtx({ llm, derived: predictHistory });
+		plugin.apply(ctx, { predictEnabled: true });
+		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' });
+		const work = pending.result(new AbortController().signal);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		ctx.sessions = { get: () => ({ id: 's1', running: true, deriveMessages: () => predictHistory }) };
+		release();
+		const running = await work;
+		assert.deepEqual(running, { toast: '回复生成中，预测未插入' });
+	}
+
+	// The conversation moves to a new completed turn while the model call is in flight.
+	{
+		const { llm, release } = gated('把改动提交并推送');
+		const { ctx, handlers } = makeNativeCtx({ llm, derived: predictHistory });
+		plugin.apply(ctx, { predictEnabled: true });
+		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' });
+		const work = pending.result(new AbortController().signal);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const nextHistory = [
+			...predictHistory,
+			textMessage('user', '再补一组边界测试'),
+			textMessage('assistant', '边界测试已补齐。'),
+		];
+		ctx.sessions = { get: () => ({ id: 's1', deriveMessages: () => nextHistory }) };
+		release();
+		const stale = await work;
+		assert.equal(stale.insert, undefined, 'a stale prediction must never insert');
+		assert.equal(stale.copy, '把改动提交并推送');
+		assert.equal(stale.toast, '对话已更新，预测已复制，请粘贴');
+	}
+});
+
+await test('DSH Go prediction copies a late result instead of inserting into a draft that may have changed', async () => {
+	const originalNow = Date.now;
+	let clock = 1_000_000;
+	Date.now = () => clock;
+	try {
+		const { ctx, handlers } = makeNativeCtx({
+			llm: fakeLlm({ textParts: ['把改动提交并推送'] }),
+			derived: predictHistory,
+		});
+		plugin.apply(ctx, { predictEnabled: true });
+		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'en' });
+		clock += 5_001;
+		const effects = await pending.result(new AbortController().signal);
+		assert.deepEqual(effects, {
+			copy: '把改动提交并推送',
+			toast: 'Prediction ready; copied; paste it',
+		});
+	} finally {
+		Date.now = originalNow;
+	}
+});
+
+await test('DSH Go prediction preserves tabs and blank lines like the bridge cleanBlock', async () => {
+	const text = '第一段\n\n\t第二段\t列二';
+	const { ctx, handlers } = makeNativeCtx({
+		llm: fakeLlm({ textParts: [text] }),
+		derived: predictHistory,
+	});
+	plugin.apply(ctx, { predictEnabled: true });
+	const effects = await handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' })
+		.result(new AbortController().signal);
+	assert.deepEqual(effects, { insert: text, toast: '预测已生成，可继续修改' });
 });
 
 await test('DSH Go prediction falls back to copy above the 2000-code-point insert cap', async () => {
