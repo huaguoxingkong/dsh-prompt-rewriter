@@ -2548,14 +2548,28 @@ await test('predict route defaults to off, respects referenceContext, and skips 
 
 	// Even when predictEnabled is on, referenceContext: false must hard-block history reads and LLM calls.
 	const { ctx: noCtxCtx, routes: noCtxRoutes } = makeCtx({ llm });
+	let sessionGets = 0;
+	let headerReads = 0;
+	let toolHistoryReads = 0;
 	noCtxCtx.sessions = {
-		get: () => ({ id: 's1', deriveMessages: () => { derivedReads += 1; return [textMessage('user', 'secret'), textMessage('assistant', 'noted')]; } }),
+		get: () => {
+			sessionGets += 1;
+			return {
+				id: 's1',
+				deriveMessages: () => { derivedReads += 1; return [textMessage('user', 'secret'), textMessage('assistant', 'noted')]; },
+				requestHeader: () => { headerReads += 1; return { config: { provider: 'p1', model: 'm1' } }; },
+				toolHistory: () => { toolHistoryReads += 1; return { active: [], additions: [] }; },
+			};
+		},
 	};
 	plugin.apply(noCtxCtx, { predictEnabled: true, referenceContext: false });
 	const contextBlocked = await callRoute(predictRoute(noCtxRoutes), { sessionId: 's1' });
 	assert.equal(contextBlocked.json.ok, true);
 	assert.equal(contextBlocked.json.suggestion, null);
 	assert.equal(contextBlocked.json.reason, 'context_disabled');
+	assert.equal(sessionGets, 0, 'referenceContext=false must not look up the session');
+	assert.equal(headerReads, 0, 'referenceContext=false must not read requestHeader');
+	assert.equal(toolHistoryReads, 0, 'referenceContext=false must not read toolHistory');
 	assert.equal(derivedReads, 0, 'referenceContext=false must prevent reading session messages');
 	assert.equal(llm.calls.length, 0);
 
@@ -2719,8 +2733,9 @@ await test('predict route uses Codex Fork-Prefix Mode when session requestHeader
 	assert.equal(res.json.usage.cacheReadTokens, 3980);
 	assert.equal(streamCalls.length, 1);
 	assert.equal(streamCalls[0].system, undefined, 'must not override parent system prompt in fork-prefix mode');
-	assert.deepEqual(streamCalls[0].tools, parentTools, 'must preserve parent tools for Prompt Cache hit');
+	assert.deepEqual(streamCalls[0].tools, parentTools, 'must preserve parent tools for prefix reuse');
 	assert.equal(streamCalls[0].toolHistory, parentToolHistory);
+	assert.equal(streamCalls[0].sessionId, 's1');
 	assert.equal(streamCalls[0].messages.length, parentMessages.length + 1);
 	for (let i = 0; i < parentMessages.length; i += 1) {
 		assert.equal(streamCalls[0].messages[i], parentMessages[i]);
@@ -2728,43 +2743,196 @@ await test('predict route uses Codex Fork-Prefix Mode when session requestHeader
 	assert.match(streamCalls[0].messages.at(-1).content[0].text, /<composer_prediction_mode>/u);
 });
 
-await test('Fork-Prefix Mode intercepts unexpected tool-call and assistant-voice bleed, falling back to Standalone Mode', async () => {
+await test('pinned prediction model equal to the session model stays in Standalone Mode and is cached separately', async () => {
 	const parentMessages = [
 		{ role: 'system', content: [{ type: 'text', text: 'Agent system' }] },
 		textMessage('user', '修一下空指针'),
 		textMessage('assistant', '已修完 parser.ts。'),
 	];
-	let toolCallStep = 0;
-	const toolInterceptLlm = {
+	const calls = [];
+	const llm = {
 		listProviders: () => [{ id: 'p1', name: 'P1' }],
 		resolveModelInfo: async () => ({}),
 		prepareCall: async (cfg) => ({
 			config: { ...cfg },
-			stream: async function* () {
-				toolCallStep += 1;
-				if (toolCallStep === 1) {
-					yield { type: 'tool-call', id: 'tc9', name: 'bash', arguments: { command: 'npm test' } };
-					return;
-				}
-				yield { type: 'text-delta', text: '跑一下单测确认没回归' };
+			stream: async function* (opts) {
+				calls.push(opts);
+				yield { type: 'text-delta', text: '跑一下测试' };
 				yield { type: 'finish', reason: { kind: 'stop' } };
 			},
 		}),
 	};
-	const { ctx: c1, routes: r1 } = makeCtx({ llm: toolInterceptLlm, derived: parentMessages, selection: { provider: 'p1', model: 'm1' } });
-	c1.sessions = {
+	const { ctx, routes } = makeCtx({ llm, derived: parentMessages, selection: { provider: 'p1', model: 'm1' } });
+	ctx.sessions = {
 		get: () => ({
 			id: 's1',
 			deriveMessages: () => parentMessages,
 			requestHeader: () => ({ config: { provider: 'p1', model: 'm1' }, tools: [{ name: 'bash', description: 'sh', parameters: {} }] }),
+			toolHistory: () => ({ active: [], additions: [] }),
 		}),
 	};
-	plugin.apply(c1, { predictEnabled: true });
-	const res1 = await callRoute(predictRoute(r1), { sessionId: 's1' });
-	assert.equal(res1.json.ok, true);
-	assert.equal(res1.json.mode, 'standalone');
-	assert.equal(res1.json.suggestion, '跑一下单测确认没回归');
-	assert.equal(toolCallStep, 2);
+	const live = {};
+	ctx.fiber = { entry: { options: { id: 'dsh-prompt-rewriter', config: live } } };
+	plugin.apply(ctx, { predictEnabled: true });
+
+	const follow = await callRoute(predictRoute(routes), { sessionId: 's1' });
+	assert.equal(follow.json.ok, true);
+	assert.equal(follow.json.mode, 'fork-prefix');
+	assert.equal(calls.length, 1);
+
+	live.predictUseCustomModel = true;
+	live.predictProvider = 'p1';
+	live.predictModel = 'm1';
+	const pinned = await callRoute(predictRoute(routes), { sessionId: 's1' });
+	assert.equal(pinned.json.ok, true);
+	assert.equal(pinned.json.cached, false, 'switching to a pinned model must not reuse the fork-mode cache entry');
+	assert.equal(pinned.json.mode, 'standalone');
+	assert.equal(pinned.json.suggestion, '跑一下测试');
+	assert.deepEqual(pinned.json.model, { provider: 'p1', model: 'm1' });
+	assert.equal(calls.length, 2);
+	assert.equal(calls[1].tools, undefined);
+	assert.equal(calls[1].toolHistory, undefined);
+	assert.equal(calls[1].messages.length, 1);
+	assert.match(calls[1].messages[0].content[0].text, /<conversation_history>/u);
+});
+
+await test('prediction calls follow the adapter sessionId convention (passed to others, omitted for DeepSeek)', async () => {
+	const parentMessages = [
+		textMessage('user', '修一下空指针'),
+		textMessage('assistant', '已修完 parser.ts。'),
+	];
+	const runFork = async (provider) => {
+		const calls = [];
+		const llm = {
+			listProviders: () => [{ id: provider, name: provider }],
+			resolveModelInfo: async () => ({}),
+			prepareCall: async (cfg) => ({
+				config: { ...cfg },
+				stream: async function* (opts) {
+					calls.push(opts);
+					yield { type: 'text-delta', text: '跑一下测试' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			}),
+		};
+		const { ctx, routes } = makeCtx({ llm, derived: parentMessages, selection: { provider, model: 'm1' } });
+		ctx.sessions = {
+			get: () => ({
+				id: 's1',
+				deriveMessages: () => parentMessages,
+				requestHeader: () => ({ config: { provider, model: 'm1' } }),
+			}),
+		};
+		plugin.apply(ctx, { predictEnabled: true });
+		const res = await callRoute(predictRoute(routes), { sessionId: 's1' });
+		assert.equal(res.json.ok, true);
+		assert.equal(res.json.mode, 'fork-prefix');
+		assert.equal(calls.length, 1);
+		return calls[0];
+	};
+	assert.equal((await runFork('p1')).sessionId, 's1');
+	assert.equal((await runFork('deepseek')).sessionId, undefined);
+});
+
+await test('Fork-Prefix Mode intercepts real tool-call stream shapes and finish kind, falling back to Standalone Mode', async () => {
+	const parentMessages = [
+		{ role: 'system', content: [{ type: 'text', text: 'Agent system' }] },
+		textMessage('user', '修一下空指针'),
+		textMessage('assistant', '已修完 parser.ts。'),
+	];
+	const scenarios = [
+		['block-start', () => {
+			let leaked = false;
+			return {
+				get leaked() { return leaked; },
+				stream: async function* () {
+					yield { type: 'block-start', index: 1, blockType: 'tool-call' };
+					leaked = true;
+					yield { type: 'text-delta', index: 0, text: 'LEAKED' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			};
+		}],
+		['tool-call-delta', () => {
+			let leaked = false;
+			return {
+				get leaked() { return leaked; },
+				stream: async function* () {
+					yield { type: 'block-start', index: 0, blockType: 'text' };
+					yield { type: 'text-delta', index: 0, text: '我先' };
+					yield { type: 'tool-call-delta', index: 1, id: 'tc1', name: 'bash', argumentsDelta: '{"command":"npm test"}' };
+					leaked = true;
+					yield { type: 'text-delta', index: 0, text: 'LEAKED' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			};
+		}],
+		['block-end', () => {
+			let leaked = false;
+			return {
+				get leaked() { return leaked; },
+				stream: async function* () {
+					yield { type: 'block-end', index: 1, block: { type: 'tool-call', id: 'tc1', name: 'bash', arguments: {} } };
+					leaked = true;
+					yield { type: 'text-delta', index: 0, text: 'LEAKED' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			};
+		}],
+		['finish-tool-calls', () => {
+			let leaked = false;
+			return {
+				get leaked() { return leaked; },
+				stream: async function* () {
+					yield { type: 'text-delta', index: 0, text: '跑一下' };
+					yield { type: 'finish', reason: { kind: 'tool-calls' } };
+				},
+			};
+		}],
+	];
+	for (const [label, makeScenario] of scenarios) {
+		const scenario = makeScenario();
+		let step = 0;
+		const llm = {
+			listProviders: () => [{ id: 'p1', name: 'P1' }],
+			resolveModelInfo: async () => ({}),
+			prepareCall: async (cfg) => ({
+				config: { ...cfg },
+				stream: async function* () {
+					step += 1;
+					if (step === 1) {
+						yield* scenario.stream();
+						return;
+					}
+					yield { type: 'text-delta', text: '跑一下单测确认没回归' };
+					yield { type: 'finish', reason: { kind: 'stop' } };
+				},
+			}),
+		};
+		const { ctx, routes } = makeCtx({ llm, derived: parentMessages, selection: { provider: 'p1', model: 'm1' } });
+		ctx.sessions = {
+			get: () => ({
+				id: 's1',
+				deriveMessages: () => parentMessages,
+				requestHeader: () => ({ config: { provider: 'p1', model: 'm1' }, tools: [{ name: 'bash', description: 'sh', parameters: {} }] }),
+			}),
+		};
+		plugin.apply(ctx, { predictEnabled: true });
+		const res = await callRoute(predictRoute(routes), { sessionId: 's1' });
+		assert.equal(res.json.ok, true, label);
+		assert.equal(res.json.mode, 'standalone', label);
+		assert.equal(res.json.suggestion, '跑一下单测确认没回归', label);
+		assert.equal(step, 2, `${label}: tool-call fork request + standalone fallback`);
+		assert.equal(scenario.leaked, false, `${label}: stream must stop at the first tool-call chunk`);
+	}
+});
+
+await test('Fork-Prefix Mode falls back to Standalone Mode on assistant-voice bleed', async () => {
+	const parentMessages = [
+		{ role: 'system', content: [{ type: 'text', text: 'Agent system' }] },
+		textMessage('user', '修一下空指针'),
+		textMessage('assistant', '已修完 parser.ts。'),
+	];
 
 	let voiceStep = 0;
 	const voiceLlm = {
