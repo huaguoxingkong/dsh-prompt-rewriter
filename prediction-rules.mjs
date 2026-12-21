@@ -91,9 +91,7 @@ export function extractPredictMessageText(message) {
 			const trimmed = block.text.trim();
 			if (trimmed.length > 0) texts.push(trimmed);
 		} else if (message?.role === 'assistant' && (block?.type === 'tool-call' || block?.type === 'tool_use')) {
-			const toolName = typeof block.name === 'string' && block.name.trim().length > 0
-				? block.name.trim()
-				: (typeof block.toolName === 'string' && block.toolName.trim().length > 0 ? block.toolName.trim() : '');
+			const toolName = typeof block.name === 'string' ? block.name.trim() : '';
 			if (toolName.length > 0 && tools.length < 4 && !tools.includes(toolName)) {
 				tools.push(toolName);
 			}
