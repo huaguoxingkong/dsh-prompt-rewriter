@@ -11,13 +11,15 @@
 
 ### 变更
 
-- 提示词预测升级为 Codex 同款上下文前缀复用采样：跟随当前会话模型时直接复用父会话本回合的完整上下文前缀与工具记录（命中 Prompt Cache 并实时拦截工具调用与助手口吻泄漏），大幅提升多轮代码与工具场景下的预测准确度；单独指定独立模型或前缀不可复用时自动回退为带工具目标与报错摘要的独立模式；默认关闭与关闭「参考之前的对话」时不读历史、不调模型的隐私边界保持不变。
+- 提示词预测升级为 Codex 风格的前缀复用采样：跟随当前会话模型时复用当前会话完整投影前缀（含 system、历史轮次、工具声明、完整工具输出与历史中已有的图片/文件块），实时拦截工具调用与助手口吻泄漏，争取 Prompt Cache 命中（是否命中取决于服务商）；固定单独模型或前缀不可复用时回退独立模式：只发送裁剪后的最近文字与工具名称（最多 12 条 / 4000 token，不读图片与附件，不含工具参数与工具输出正文）。
+- 预测预算与计费口径说明：`predictHistoryTokenBudget` / `predictHistoryMaxMessages` / `predictHistoryMessageChars` 仅对独立模式生效，前缀复用模式成本随会话长度增长；每次回复通常多一次预测调用，回退、重试或换一条时可能多次。默认关闭与关闭「参考之前的对话」时不读历史、不调模型的隐私边界保持不变。
 
 **English**
 
 ### Changed
 
-- Upgraded composer prompt predictions to Codex-style fork-prefix sampling: when following the session model, reuses the parent turn's full conversation prefix, tool declarations, and tool history (hitting provider Prompt Cache while intercepting accidental tool calls or assistant-voice bleed) for higher accuracy on multi-turn coding and tool workflows; pinning a separate model or hitting a non-forkable boundary falls back automatically to a tool-aware standalone mode. Default-off and referenceContext privacy boundaries remain unchanged.
+- Upgraded composer prompt predictions to Codex-style fork-prefix sampling: when following the session model, reuses the current session's full projected prefix (including the system message, earlier turns, tool declarations, complete tool outputs, and existing image/file blocks), intercepts accidental tool calls and assistant-voice bleed, and aims for provider Prompt Cache hits (whether one hits depends on the provider); pinning a separate model or hitting a non-forkable boundary falls back to standalone mode, which sends only trimmed recent text and tool names (up to 12 messages / 4,000 tokens, never images or attachments, and never raw tool arguments or tool output bodies).
+- Clarified prediction budgets and billing: `predictHistoryTokenBudget` / `predictHistoryMaxMessages` / `predictHistoryMessageChars` apply to standalone mode only, and fork-mode cost grows with conversation length; each reply usually makes one extra prediction call, but fallback, retries or reroll may make more. Default-off and `referenceContext` zero-read/zero-call privacy boundaries remain unchanged.
 
 ## [1.13.0] - 2026-12-17
 
