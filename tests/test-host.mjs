@@ -222,6 +222,7 @@ function makeCtx({
 		get(name) {
 			if (name === 'llm') return llm;
 			if (name === 'sessions') return this.sessions;
+			if (name === 'agents') return this.agents;
 			if (name === 'sessionProjections') return this.sessionProjections;
 			if (name === 'agentDefaultModel') return this.agentDefaultModel;
 			// Attachments and settings are attached by individual tests that need them.
@@ -409,7 +410,7 @@ await test('DSH Go prediction capsule stays silent without opt-in, context, empt
 	assert.deepEqual(tap()({ draft: 'write a script', sessionId: 's1' }, { locale: 'en' }), { toast: 'Clear the draft to predict' });
 	assert.deepEqual(tap()({ draft: '', sessionId: null }, { locale: 'zh' }), { toast: '先打开一个已回复的对话' });
 	assert.deepEqual(tap()({ draft: '', sessionId: null }, { locale: 'en' }), { toast: 'Open a chat with a reply first' });
-	ctx.sessions = { get: () => ({ id: 's1', running: true, deriveMessages: () => predictHistory }) };
+	ctx.agents = { get: () => ({ id: 's1', status: 'running' }) };
 	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'zh' }), { toast: '回复生成中，稍后再试' });
 	assert.deepEqual(tap()({ draft: '', sessionId: 's1' }, { locale: 'en' }), { toast: 'Reply in progress; try again' });
 	assert.equal(llm.calls.length, 0, 'preconditions must not call the prediction model');
@@ -492,7 +493,7 @@ await test('DSH Go prediction re-checks switches, running state and round key be
 		const pending = handlers.get('predict-draft')({ draft: '', sessionId: 's1' }, { locale: 'zh' });
 		const work = pending.result(new AbortController().signal);
 		await new Promise((resolve) => setTimeout(resolve, 20));
-		ctx.sessions = { get: () => ({ id: 's1', running: true, deriveMessages: () => predictHistory }) };
+		ctx.agents = { get: () => ({ id: 's1', status: 'running' }) };
 		release();
 		const running = await work;
 		assert.deepEqual(running, { toast: '回复生成中，预测未插入' });
@@ -2801,9 +2802,7 @@ await test('predict route defaults to off, respects referenceContext, and skips 
 		llm,
 		derived: [textMessage('user', 'hi'), textMessage('assistant', 'working')],
 	});
-	runCtx.sessions = {
-		get: () => ({ id: 's1', running: true, deriveMessages: () => [textMessage('user', 'hi'), textMessage('assistant', 'working')] }),
-	};
+	runCtx.agents = { get: () => ({ id: 's1', status: 'running' }) };
 	plugin.apply(runCtx, { predictEnabled: true });
 	const running = await callRoute(predictRoute(runRoutes), { sessionId: 's1' });
 	assert.equal(running.json.ok, true);

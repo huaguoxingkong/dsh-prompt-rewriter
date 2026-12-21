@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
+## [Unreleased]
+
+**中文**
+
+### 修复
+
+- 修复手机端「预测」胶囊在回复生成期间不触发运行中守卫的问题：预测入口与桌面/Web 预测路由改为读取会话 Agent 的真实运行状态（`agents.get(sessionId).status === 'running'`）；生成中再次点按会立即提示「回复生成中，稍后再试」，挂起结果到达时若仍在生成则不再插入。此前误读会话对象上不存在的 `running` 字段，导致守卫失效。
+
+**English**
+
+### Fixed
+
+- Fixed the DSH Go Predict capsule not triggering its running-turn guard while a reply is being generated: the Predict action and the Desktop/Web prediction route now read the session Agent's real status (`agents.get(sessionId).status === 'running'`); tapping again during a running turn now immediately shows "Reply in progress; try again", and a pending result is no longer inserted if the turn is still running when it arrives. Previously the guard read a nonexistent `running` field on the session object, so it never fired.
+
 ## [1.14.0] - 2026-12-21
 
 **中文**

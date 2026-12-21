@@ -1727,6 +1727,11 @@ async function runPredictionOnce(scope, config, route, header, derived, toolHist
 	return generatePrediction(scope, config, route, turns, avoid, signal, windowCache, sessionId);
 }
 
+/** Whether the session's live Agent is currently generating a turn. */
+function sessionIsRunning(scope, sessionId) {
+	return scope.get('agents')?.get(sessionId)?.status === 'running';
+}
+
 /**
  * Predict the user's next prompt after a completed assistant turn.
  *
@@ -1755,7 +1760,7 @@ async function predictNextPrompt(scope, config, payload, requestSignal, lifetime
 	if (sessionId.length === 0) return failure('BAD_REQUEST', '缺少有效的 sessionId。');
 
 	const session = scope.get('sessions')?.get(sessionId);
-	if (session?.running === true) {
+	if (sessionIsRunning(scope, sessionId)) {
 		return { ok: true, suggestion: null, roundKey: '', reason: 'running' };
 	}
 
@@ -2267,7 +2272,7 @@ function nativePredict(scope, config, draft, sessionId, locale, lifetime, window
 	if (sid.length === 0) {
 		return { toast: zh ? '先打开一个已回复的对话' : 'Open a chat with a reply first' };
 	}
-	if (scope.get('sessions')?.get(sid)?.running === true) {
+	if (sessionIsRunning(scope, sid)) {
 		return { toast: zh ? '回复生成中，稍后再试' : 'Reply in progress; try again' };
 	}
 	const tappedAt = Date.now();
@@ -2288,7 +2293,7 @@ function nativePredict(scope, config, draft, sessionId, locale, lifetime, window
 			if (latest.referenceContext === false) {
 				return { toast: zh ? '参考之前的对话已关闭，未插入预测' : 'Earlier messages off; not inserted' };
 			}
-			if (scope.get('sessions')?.get(sid)?.running === true) {
+			if (sessionIsRunning(scope, sid)) {
 				return { toast: zh ? '回复生成中，预测未插入' : 'Reply in progress; not inserted' };
 			}
 			const effects = nativePredictEffects(outcome, zh);
