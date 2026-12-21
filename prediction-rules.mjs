@@ -342,6 +342,11 @@ export function extractPredictionTurns(derived, options) {
 	}
 
 	const roundKey = computeRoundKey(meaningful);
+	if (picked.length === 0) {
+		// A tiny token budget (0–2) can fit no turn at all. Returning eligible
+		// with empty turns would send an empty-history standalone call.
+		return { eligible: false, reason: 'no_turn', turns: [], roundKey: '' };
+	}
 	return { eligible: true, reason: null, turns: picked, roundKey };
 }
 

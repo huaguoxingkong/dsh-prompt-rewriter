@@ -652,6 +652,20 @@ await test('standalone extraction never exceeds a budget even when no user turn 
   assert.ok(oversized.turns.length >= 1);
 });
 
+await test('standalone extraction rejects a tiny token budget that fits no turn', async () => {
+  const base = [
+    textMessage('user', '帮我修一下登录模块'),
+    textMessage('assistant', '已经修复并补充了回归测试，请确认。'),
+  ];
+  for (const maxTokens of [0, 1, 2]) {
+    const result = extractPredictionTurns(base, { maxTokens, maxMessages: 12, maxMessageChars: 2400 });
+    assert.deepEqual(result, { eligible: false, reason: 'no_turn', turns: [], roundKey: '' }, `maxTokens=${maxTokens}`);
+  }
+  const normal = extractPredictionTurns(base, { maxTokens: 50, maxMessages: 12, maxMessageChars: 2400 });
+  assert.equal(normal.eligible, true);
+  assert.ok(normal.turns.length >= 1);
+});
+
 await test('canForkPrefix accepts completed tool-matched threads and rejects dangling tool calls', async () => {
   assert.equal(canForkPrefix([]), false);
   assert.equal(canForkPrefix([textMessage('user', '跑测试')]), false);
