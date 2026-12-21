@@ -5,28 +5,13 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
-## [Unreleased]
-
-**中文**
-
-### 修复
-
-- 修复手机端「预测」胶囊在回复生成期间不触发运行中守卫的问题：预测入口与桌面/Web 预测路由改为读取会话 Agent 的真实运行状态（`agents.get(sessionId).status === 'running'`）；生成中再次点按会立即提示「回复生成中，稍后再试」，挂起结果到达时若仍在生成则不再插入。此前误读会话对象上不存在的 `running` 字段，导致守卫失效。
-
-**English**
-
-### Fixed
-
-- Fixed the DSH Go Predict capsule not triggering its running-turn guard while a reply is being generated: the Predict action and the Desktop/Web prediction route now read the session Agent's real status (`agents.get(sessionId).status === 'running'`); tapping again during a running turn now immediately shows "Reply in progress; try again", and a pending result is no longer inserted if the turn is still running when it arrives. Previously the guard read a nonexistent `running` field on the session object, so it never fired.
-
 ## [1.14.0] - 2026-12-21
 
 **中文**
 
 ### 新增
 
-- DSH Go 手机端新增原生「预测」胶囊入口：清空输入框后点按，走与桌面/Web 相同的预测管线（默认关闭、关闭「参考之前的对话」时拦截、预算与流式拦截不变）生成下一条提示词，并以插入效果填入草稿（不自动发送，不依赖 Tab）。预测路径不把草稿文字发给模型（只判空），也不读取输入框内尚未发送的附件。受 DSH Go 仅支持插入、没有灰字预览或替换草稿的限制，空草稿时会带一个尾随空格；同一回合且同一模型路由下重复点按命中缓存、不重复计费；`predictMaxChars` 调高到 2000 以上时，超过 2000 字的预测改为复制并提示（默认上限 400、最高 4000）。
-- 预测入口（「预测」胶囊）与增强入口（「增强提示词」胶囊）职责区分：增强结果仍复制到剪贴板供粘贴；预测结果在结果到达前复核开关、会话 running、回合 roundKey 与 5 秒新鲜度，任一不满足就不插入而改为复制并提示；提示语使用「预测已生成」而非「已填入」。
+- DSH Go 手机端新增原生「预测」胶囊入口：清空输入框后点按，走与桌面/Web 相同的预测管线（默认关闭、关闭「参考之前的对话」时拦截、预算与流式拦截不变）生成下一条提示词，并以插入效果填入草稿（不自动发送，不依赖 Tab）。预测路径不把草稿文字发给模型（只判空），也不读取输入框内尚未发送的附件。受 DSH Go 仅支持插入、没有灰字预览或替换草稿的限制，空草稿时会带一个尾随空格；同一回合且同一模型路由下重复点按命中缓存、不重复计费；`predictMaxChars` 调高到 2000 以上时，超过 2000 字的预测改为复制并提示（默认上限 400、最高 4000）。与「增强提示词」胶囊职责区分：增强结果仍复制到剪贴板供粘贴；预测结果在结果到达前复核开关、会话 running、回合 roundKey 与 5 秒新鲜度，任一不满足就不插入而改为复制并提示；提示语使用「预测已生成」而非「已填入」。
 
 ### 变更
 
@@ -37,13 +22,13 @@
 ### 修复
 
 - 极小 `predictHistoryTokenBudget`（0–2）无法容纳任何回合时，预测上下文提取现在返回不可用（`no_turn`），不再以空历史发起独立模式模型调用；正常预算行为不变。
+- 修复手机端「预测」胶囊在回复生成期间不触发运行中守卫的问题：预测入口、挂起结果复核与桌面/Web 预测路由改为读取会话 Agent 的实时状态（`agents.get(sessionId).status === 'running'`）；生成中再次点按会立即提示「回复生成中，稍后再试」且不调用预测模型，挂起中的结果到达时回合仍在生成则提示「回复生成中，预测未插入」并放弃插入。此前误读会话对象上不存在的 `running` 字段，导致守卫失效、点按要等到 60 秒超时。
 
 **English**
 
 ### Added
 
-- Added a native Predict capsule on DSH Go mobile: after clearing the composer, tap it to run the same prediction pipeline as Desktop/Web (still off by default, blocked when earlier messages are off, with the same budgets and stream guards) and insert the predicted next prompt into the draft without sending or needing Tab. The prediction path does not send draft text to the model (it only checks emptiness) and never reads unsent composer attachments. Because DSH Go only supports insertion, there is no inline ghost preview, draft replacement or reroll shortcut; an empty draft receives one trailing space, repeated taps hit the cache without extra billing only for the same turn and the same model route, and predictions over 2,000 characters are copied with a hint when `predictMaxChars` is raised above 2000 (default 400, max 4000).
-- Kept the Rewrite capsule's clipboard behavior separate from the Predict capsule's insertion: before a prediction result is returned the host re-checks switches, running state, roundKey and a 5-second freshness window; if any check fails it copies instead of inserting, and the toast says the prediction is ready rather than claiming it was inserted.
+- Added a native Predict capsule on DSH Go mobile: after clearing the composer, tap it to run the same prediction pipeline as Desktop/Web (still off by default, blocked when earlier messages are off, with the same budgets and stream guards) and insert the predicted next prompt into the draft without sending or needing Tab. The prediction path does not send draft text to the model (it only checks emptiness) and never reads unsent composer attachments. Because DSH Go only supports insertion, there is no inline ghost preview, draft replacement or reroll shortcut; an empty draft receives one trailing space, repeated taps hit the cache without extra billing only for the same turn and the same model route, and predictions over 2,000 characters are copied with a hint when `predictMaxChars` is raised above 2000 (default 400, max 4000). Kept the Rewrite capsule's clipboard behavior separate from the Predict capsule's insertion: before a prediction result is returned the host re-checks switches, running state, roundKey and a 5-second freshness window; if any check fails it copies instead of inserting, and the toast says the prediction is ready rather than claiming it was inserted.
 
 ### Changed
 
@@ -54,6 +39,7 @@
 ### Fixed
 
 - When an extremely small `predictHistoryTokenBudget` (0–2) cannot fit any turn, context extraction now reports `no_turn` instead of eligible-with-empty-turns, avoiding a wasted standalone model call with empty history; normal budgets are unchanged.
+- Fixed the running-turn guard not firing during a reply on the DSH Go Predict capsule: the Predict action, the pending-result re-check and the Desktop/Web prediction route now read the session Agent's live status (`agents.get(sessionId).status === 'running'`). Tapping again while a reply is streaming immediately shows "Reply in progress; try again" without calling the prediction model, and a pending result that arrives while the turn is still running is dropped with "Reply in progress; not inserted". Previously the guard read a nonexistent `running` field on the session object, so it never fired and a tap waited out the 60-second timeout.
 
 ## [1.13.0] - 2026-12-17
 
