@@ -209,8 +209,8 @@ The entry is `Settings → Prompt Enhance`. Eight switches and three pickers (re
 | Which model rewrites | Off | Off: follow the current conversation's model. On: pin the model chosen in the picker. |
 | Rule set | **Legacy (stable)** | One of Legacy / Intent-first / WorkBuddy; differences below. |
 | Read the earlier conversation | **On** | Reads what came before. More accurate, but more tokens and slower on long chats. |
-| Read images in the composer | **On** | Images in the composer take part. Enhancement never reads images from earlier messages; prompt predictions reuse the full prefix when following the session model (including earlier image/file blocks) — see above. |
-| Read attachment content | **On** | On: up to 2 non-image attachments, 5 MiB each, text files send a 6000-character preview. Off: only up to 8 file names. |
+| Read images in the composer | **On** | Images in the composer take part. Enhancement never reads images from earlier messages; prompt predictions reuse the full prefix when following the session model (including earlier image/file blocks), regardless of the enhancement switches — see above. |
+| Read attachment content | **On** | On: up to 2 non-image attachments, 5 MiB each, text files send a 6000-character preview. Off: only up to 8 file names. Enhancement never reads earlier attachments; prompt predictions reuse the full prefix when following the session model (including earlier attachments), not controlled by this switch — see above. |
 | Enhance shortcut | **On** | Enables the keyboard shortcut; on by default, can be turned off or rebound here. |
 | Rule-set shortcut | **On** | Press `Ctrl+J` to switch rule sets; turning it off keeps the combination and turning it back on restores it. |
 | Show prompt predictions | Off | Off (default): no prediction requests or history reads. On: after each assistant reply, ghosts the predicted next prompt in the empty composer (following the session model reuses the current session's full projected prefix, including earlier tool outputs and existing image/file blocks, aiming for Prompt Cache hits; a pinned separate model or fallback reads up to 12 messages / 4,000 tokens of text and tool names, never images or attachments); `Tab` inserts without sending. Pauses automatically while “Read the earlier conversation” is off. Usually one extra call per reply; fallback, retries or reroll may make more. |
@@ -242,8 +242,8 @@ Send the meta prompt to your own AI; it will generate a rule set for your habits
 </p>
 
 - **Conversation**: a small blue dot at the button's lower-right means it will read what was said earlier; without the dot it reads the current draft only. The dot describes **what clicking now would do**, so it hides while running, comes back after a failure and disappears when the button shows the undo arrow.
-- **Images**: only images **in the current composer**; images in earlier messages are never read — old screenshots are slow and easy to misread, and that boundary is deliberate.
-- **Attachments**: only non-image files **in the current composer**; attachments uploaded earlier are not read. At most 2 files, 5 MiB each, and text files only send a 6000-character preview; with the switch off, only up to 8 file names are sent.
+- **Images**: only images **in the current composer**; the enhance button never reads images from earlier messages — old screenshots are slow and easy to misread, and that boundary is deliberate. Prompt predictions reuse the full prefix when following the session model (including earlier image/file blocks), regardless of the enhancement switches.
+- **Attachments**: only non-image files **in the current composer**; the enhance button never reads attachments uploaded earlier. At most 2 files, 5 MiB each, and text files only send a 6000-character preview; with the switch off, only up to 8 file names are sent. Prompt predictions reuse the full prefix when following the session model (including earlier attachments), not controlled by the enhancement's “Use attachment content” switch.
 - What reaches the prompt is the **readable file name**, not a full path such as `@D:\...`; links keep only the domain. Your local directory layout is never copied out.
 
 ---
@@ -308,10 +308,10 @@ A few design notes:
 
 ## Known limitations
 
-- Images in earlier messages do not take part (deliberate: only composer images are read).
+- Images in earlier messages do not take part in enhancement (deliberate: only composer images are read); prompt predictions reuse the full prefix when following the session model (including earlier image/file blocks).
 - Replacement is not streamed: the button shows an animation until the rewrite completes.
 - The model picker calls the Host's `remote.models.catalog()` first (DSH 0.2.3-alpha.3+), falling back to `remote.session.modelCatalog` on older Hosts; both paths are verified, and an unavailable catalog is reported instead of showing an empty list.
-- Attachments are read only from the current composer: earlier uploads do not take part, and one run reads at most 2 files of 5 MiB each.
+- Attachments are read only from the current composer: earlier uploads do not take part in enhancement, and one run reads at most 2 files of 5 MiB each; prompt predictions reuse the full prefix when following the session model (including earlier attachments).
 - The WorkBuddy rule has no verbatim-fidelity clause; long drafts are compressed to about 800 characters.
 
 ---
@@ -324,7 +324,7 @@ A few design notes:
 
 **Will it ask me questions?** No question appears in the result. None of the rule sets answers the request itself; Legacy and Intent-first explicitly forbid questions, and WorkBuddy only forbids “answering the question” — if it returns a question the plugin drops it, retries with Legacy when the whole answer is a question, and otherwise keeps your draft.
 
-**Do my attachments get sent out?** Only when “Read attachment content” is on: up to 2 non-image attachments from the current composer, 5 MiB each, text files send a 6000-character preview. With it off, only file names are sent.
+**Do my attachments get sent out?** Enhancement sends them only when “Read attachment content” is on: up to 2 non-image attachments from the current composer, 5 MiB each, text files send a 6000-character preview. With it off, only file names are sent. Prompt predictions following the session model reuse the full prefix (including earlier attachments), not controlled by “Read attachment content”.
 
 ---
 
