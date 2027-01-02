@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 开发期改动写在 `[Unreleased]` 段，发布时改名为 `## [X.Y.Z] - YYYY-MM-DD`；设置页的更新日志只列已发布的正式版本。
 
+## [Unreleased]
+
+**中文**
+
+### 修复
+
+- DSH Go 原生「增强设置」面板不再显示仅网页版/桌面端生效的「参考输入框里的图片」「参考附件内容」两个开关，并增加中英说明：原生「增强提示词」胶囊只接收草稿文字，不读取未发送的图片或附件。已有配置值在面板保存其他设置时保持不变，Web/桌面端设置页与增强链路行为不变。
+
+**English**
+
+### Fixed
+
+- The DSH Go native "Enhance settings" panel no longer shows the web/desktop-only "Use images in the composer" and "Use attachment content" switches, and now explains in Chinese and English that the native Rewrite capsule receives draft text only and never reads unsent images or attachments. Existing stored values stay unchanged when saving other settings in the panel; the web/desktop settings page and enhancement pipeline are unchanged.
+
 ## [1.14.0] - 2026-12-21
 
 **中文**
