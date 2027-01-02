@@ -3223,6 +3223,8 @@ const PANEL_CAPS = Object.freeze({
 	surfaces: ['plugin', 'chat.panel'],
 	components: ['form', 'textField', 'toggle', 'select', 'text', 'callout', 'keyValue'],
 });
+const DSH_GO_HIDDEN_SETTINGS = new Set(['referenceImages', 'referenceFiles']);
+const DSH_GO_VISIBLE_SETTINGS = 13;
 const PANEL_INPUT_TYPES = new Set(['textField', 'number', 'stepper', 'toggle', 'slider', 'select', 'segmented', 'chips', 'date', 'time', 'rating']);
 const PANEL_EFFECT_TYPES = new Set(['insert', 'command', 'open', 'link', 'toast', 'copy', 'refresh', 'patch']);
 
@@ -3253,7 +3255,7 @@ function panelViewStats(view) {
 }
 
 /** Assert the DSH Go panel view stays inside the documented schema limits. */
-function assertPanelViewWithinSchema(view, { expectedInputs = 15 } = {}) {
+function assertPanelViewWithinSchema(view, { expectedInputs = DSH_GO_VISIBLE_SETTINGS } = {}) {
 	const stats = panelViewStats(view);
 	assert.ok(stats.bytes <= 32768, `view is ${stats.bytes} bytes, limit 32768`);
 	assert.ok(stats.nodes <= 120, `view has ${stats.nodes} nodes, limit 120`);
@@ -3351,7 +3353,7 @@ await test('DSH Go manifest exposes the settings panel and two composer actions,
 	assert.ok(panel.placement.includes('chat.panel'), 'older app fallback placement');
 });
 
-await test('DSH Go settings panel view covers all 15 settings with Chinese labels and stays inside the view schema', async () => {
+await test('DSH Go settings panel view covers all 13 native settings with Chinese labels and stays inside the view schema', async () => {
 	const { ctx, panels } = makeNativeCtx({ llm: fakeLlm() });
 	ctx.fiber = { entry: { options: { id: 'dsh-prompt-rewriter', config: {} } } };
 	plugin.apply(ctx, {});
@@ -3365,9 +3367,12 @@ await test('DSH Go settings panel view covers all 15 settings with Chinese label
 	assert.equal(view.v, 2);
 	assert.equal(view.type, 'stack');
 	const stats = assertPanelViewWithinSchema(view);
-	assert.equal(new Set(stats.binds).size, 15, 'all 15 settings are bound');
+	assert.equal(new Set(stats.binds).size, DSH_GO_VISIBLE_SETTINGS, 'all 13 native settings are bound');
 
-	const labels = panelConfigLabels('zh');
+	const visibleLabels = (locale) => Object.fromEntries(
+		Object.entries(panelConfigLabels(locale)).filter(([key]) => !DSH_GO_HIDDEN_SETTINGS.has(key)),
+	);
+	const labels = visibleLabels('zh');
 	const fields = {};
 	const walk = (value) => {
 		if (Array.isArray(value)) return value.forEach(walk);
@@ -3379,10 +3384,17 @@ await test('DSH Go settings panel view covers all 15 settings with Chinese label
 	};
 	walk(view);
 	assert.deepEqual(Object.keys(fields).sort(), Object.keys(labels).sort(), 'inputs cover every setting key');
+	for (const hidden of DSH_GO_HIDDEN_SETTINGS) {
+		assert.equal(fields[hidden], undefined, `${hidden} is hidden from the DSH Go native form`);
+		assert.ok(!stats.binds.includes(`data.form.${hidden}`), `${hidden} has no binding`);
+	}
 	for (const [key, label] of Object.entries(labels)) {
 		assert.equal(fields[key].label, label, `${key} Chinese label matches the settings page`);
 		assert.match(fields[key].label, /[\u4e00-\u9fff]/u, `${key} label is Chinese`);
 	}
+	const zhJson = JSON.stringify(view);
+	assert.match(zhJson, /仅网页版\/桌面端生效/);
+	assert.match(zhJson, /不读取未发送的图片或附件/);
 	assert.equal(fields.ruleShortcut.type, 'textField');
 	assert.ok(fields.ruleShortcut.maxLength <= 64);
 	assert.equal(fields.ruleSet.type, 'select');
@@ -3396,7 +3408,7 @@ await test('DSH Go settings panel view covers all 15 settings with Chinese label
 	assert.ok(typeof form.submitLabel === 'string' && form.submitLabel.length > 0);
 
 	const english = await panel.view({}, { ...PANEL_CAPS, locale: 'en-US' });
-	const englishLabels = panelConfigLabels('en');
+	const englishLabels = visibleLabels('en');
 	const englishFields = {};
 	const walkEn = (value) => {
 		if (Array.isArray(value)) return value.forEach(walkEn);
@@ -3407,7 +3419,11 @@ await test('DSH Go settings panel view covers all 15 settings with Chinese label
 		Object.values(value).forEach(walkEn);
 	};
 	walkEn(english);
+	for (const hidden of DSH_GO_HIDDEN_SETTINGS) assert.equal(englishFields[hidden], undefined, `${hidden} is hidden in English too`);
 	for (const [key, label] of Object.entries(englishLabels)) assert.equal(englishFields[key].label, label, `${key} English label`);
+	const enJson = JSON.stringify(english);
+	assert.match(enJson, /apply only on web\/desktop/);
+	assert.match(enJson, /never reads unsent images or attachments/);
 });
 
 await test('DSH Go settings panel view falls back to a read-only summary on apps without the v2 form components', async () => {
@@ -3431,9 +3447,11 @@ await test('DSH Go settings panel data emits current values and keeps long custo
 	const cancel = panel.data({}, (data) => emitted.push(data), { protocol: 1, locale: 'zh-CN' });
 	assert.equal(emitted.length, 1);
 	const data = emitted[0];
-	assert.equal(Object.keys(data.form).length, 15);
+	assert.equal(Object.keys(data.form).length, DSH_GO_VISIBLE_SETTINGS);
 	assert.equal(data.form.useCustomModel, false);
 	assert.equal(data.form.referenceContext, true);
+	assert.equal(data.form.referenceImages, undefined);
+	assert.equal(data.form.referenceFiles, undefined);
 	assert.equal(data.form.ruleShortcut, 'Ctrl+J');
 	assert.equal(data.form.ruleSet, 'legacy');
 	assert.equal(data.form.customRules, '[]');
@@ -3455,7 +3473,7 @@ await test('DSH Go settings panel data emits current values and keeps long custo
 	assert.match(longData[0].customRulesSummary, /^3 条自定义规则/);
 	assert.ok(Buffer.byteLength(JSON.stringify(longData[0]), 'utf8') <= 32768);
 	const view = await panel.view({}, PANEL_CAPS);
-	const stats = assertPanelViewWithinSchema(view, { expectedInputs: 15 });
+	const stats = assertPanelViewWithinSchema(view);
 	assert.ok(stats.binds.every((bind) => bind !== 'data.form.customRules'), 'long customRules is not bound for editing');
 	const readOnlyField = (() => {
 		let found = null;
@@ -3535,12 +3553,12 @@ await test('DSH Go settings panel save writes through settings.update, echoes sa
 	assert.match(againToast.text, /没有需要保存的改动/);
 });
 
-await test('DSH Go settings panel save keeps long read-only custom rules untouched', async () => {
+await test('DSH Go settings panel save keeps long read-only custom rules and hidden reference switches untouched', async () => {
 	const { ctx, panels } = makeNativeCtx({ llm: fakeLlm() });
 	const longRules = JSON.stringify([{ id: 'r1', name: '长规则', body: '规'.repeat(2100), enabled: true, order: 0 }]);
 	assert.ok(longRules.length > 2000 && longRules.length <= 32000);
 	const writes = [];
-	const entry = { options: { id: 'dsh-prompt-rewriter', config: { customRules: longRules } } };
+	const entry = { options: { id: 'dsh-prompt-rewriter', config: { customRules: longRules, referenceImages: false, referenceFiles: false } } };
 	ctx.fiber = { entry };
 	ctx.settings = { update: async (ns, patch) => { writes.push({ ns, patch }); entry.options.config = { ...entry.options.config, ...patch }; } };
 	plugin.apply(ctx, {});
@@ -3549,12 +3567,18 @@ await test('DSH Go settings panel save keeps long read-only custom rules untouch
 	const cancel = panel.data({}, (value) => emitted.push(value), { protocol: 1, locale: 'zh-CN' });
 	const values = panelFormFromData(emitted[0]);
 	assert.equal(values['data.form.customRules'], undefined);
-	values['data.form.referenceImages'] = false;
+	assert.equal(values['data.form.referenceImages'], undefined);
+	assert.equal(values['data.form.referenceFiles'], undefined);
+	values['data.form.referenceImages'] = true;
+	values['data.form.referenceFiles'] = true;
+	values['data.form.referenceContext'] = false;
 	const effects = await panel.actions.save({}, { locale: 'zh-CN', action: 'save', value: { values } });
 	assertPanelEffects(effects);
 	assert.equal(writes.length, 1);
-	assert.deepEqual(writes[0].patch, { referenceImages: false });
+	assert.deepEqual(writes[0].patch, { referenceContext: false });
 	assert.equal(entry.options.config.customRules, longRules, 'existing custom rules survive other saves');
+	assert.equal(entry.options.config.referenceImages, false, 'stored referenceImages survives native panel saves');
+	assert.equal(entry.options.config.referenceFiles, false, 'stored referenceFiles survives native panel saves');
 	cancel();
 });
 
@@ -3586,7 +3610,7 @@ await test('DSH Go settings panel save rejects invalid values before writing and
 	};
 	await rejectWith({ 'data.form.ruleShortcut': 'bad combo!' }, /快捷键格式不正确/);
 	await rejectWith({ 'data.form.ruleSet': 'bogus' }, /规则集必须是 legacy、intent-first、workbuddy/);
-	await rejectWith({ 'data.form.referenceImages': 'yes' }, /referenceImages 必须是布尔值/);
+	await rejectWith({ 'data.form.referenceContext': 'yes' }, /referenceContext 必须是布尔值/);
 	await rejectWith({ 'data.form.customRules': 'not-json' }, /自定义规则不是有效的 JSON/);
 	assert.equal(writes.length, 0, 'invalid payloads never reach settings.update');
 

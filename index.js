@@ -2814,9 +2814,13 @@ const DSH_GO_PANEL_ID = 'settings';
 const DSH_GO_PANEL_SAVE = 'save';
 const DSH_GO_PANEL_TEXT_MAX = 2000;
 const DSH_GO_FOLLOW_SESSION = '__follow_session__';
+// The native Rewrite capsule receives only draft text; the bridge exposes no
+// unsent image/file attachments. These two switches stay Web/Desktop-only and
+// are hidden from the DSH Go panel without touching their stored values.
+const DSH_GO_WEB_ONLY_KEYS = Object.freeze(['referenceImages', 'referenceFiles']);
 // customRules is not an input here: one rule body can reach 4,000 characters,
 // the whole list 32,000, while one DSH Go textField accepts 2,000 at most.
-const DSH_GO_PANEL_KEYS = Object.freeze(SETTING_KEYS.filter((key) => key !== 'customRules'));
+const DSH_GO_PANEL_KEYS = Object.freeze(SETTING_KEYS.filter((key) => key !== 'customRules' && !DSH_GO_WEB_ONLY_KEYS.includes(key)));
 
 function dshGoPanelEnglish(locale) {
 	return typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale);
@@ -2951,8 +2955,10 @@ function buildDshGoSettingsView(ctx, config, caps, llm = ctx.llm) {
 			options: dshGoPanelRuleSetOptions(preferences, t),
 		},
 		toggle('referenceContext', t('参考之前的对话', 'Use earlier messages')),
-		toggle('referenceImages', t('参考输入框里的图片', 'Use images in the composer')),
-		toggle('referenceFiles', t('参考附件内容', 'Use attachment content')),
+		hint(t(
+			'「参考输入框里的图片」「参考附件内容」仅网页版/桌面端生效（可在对应设置页修改）；DSH Go 原生「增强提示词」胶囊只接收草稿文字，不读取未发送的图片或附件。',
+			'"Use images in the composer" and "Use attachment content" apply only on web/desktop (change them there); the native DSH Go Rewrite capsule receives draft text only and never reads unsent images or attachments.',
+		)),
 	];
 	if (customEditable) {
 		children.push(
@@ -3057,6 +3063,9 @@ async function saveDshGoPanelSettings(ctx, config, event, publish) {
 	}
 	const payload = {};
 	for (const key of SETTING_KEYS) {
+		// Hidden Web/Desktop-only switches must survive native panel saves untouched,
+		// even if an older form submits stale values for them.
+		if (DSH_GO_WEB_ONLY_KEYS.includes(key)) continue;
 		if (key === 'customRules' && !dshGoCustomRulesEditable(preferences.customRules)) continue;
 		const raw = values[`data.form.${key}`];
 		if (raw === undefined) continue;
